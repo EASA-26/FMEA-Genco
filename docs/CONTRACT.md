@@ -1058,7 +1058,10 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
     cells (Upload Excel worksheets · Run data checks · Preview and export the report). TNB GENCO · TED
     logo per the theme guide's logo standard (as in FM.ai; no "Developed by" label): from 640px wide,
     top right of the sign-in panel in a 40px row level with the app badge, height
-    clamp(1.5rem, 4vh, 2.25rem); on phones, centred 24px under the form at 32px. Right: the card as a
+    clamp(1.5rem, 4vh, 2.25rem); on phones, centred 24px under the form at 32px. Team credit per the
+    theme guide: "Built by EASA ↗" (only "EASA" and its arrow link to https://gencodev.tnb.com.my/easa/,
+    new tab; screen readers hear "(opens in a new tab)"), bottom right of the sign-in panel in its bottom
+    padding, right-aligned with the logo; centred under the card on phones. Right: the card as a
     dark title block ("FMEA Report" + "Failure Mode & Effects Analysis", "Sign in",
     "Use the account given to you by your ALCM administrator."); username/password; plain error messages
     (empty fields, 401, 429); skipped entirely when `/api/auth/me` returns `auth_mode: "databricks"`

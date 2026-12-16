@@ -408,8 +408,9 @@
     padding: clamp(16px, 4vh, 40px) 48px;
   }
 
+  /* The 56px bottom padding holds the "Built by EASA" band (genco-theme.css). */
   .gt-login-panel {
-    padding: clamp(16px, 4vh, 40px) 48px;
+    padding: clamp(16px, 4vh, 40px) 48px 56px;
     border-left: 1px solid var(--bp-line);
   }
 }
@@ -483,13 +484,40 @@
   }
 }
 
-/* Very short windows: if the card still doesn't fit, only the sign-in panel scrolls,
-   never the page (the drawing side stays put). */
+/* Very short windows: a little tighter still, so even the two-line "session ended"
+   notice fits and the card stays clear of the "Built by EASA" credit in the bottom
+   padding. If the card still doesn't fit, only the sign-in panel scrolls, never the
+   page (the drawing side stays put). */
 @media (min-width: 1024px) and (max-height: 600px) {
   .gt-login-panel {
     height: 100vh;
     min-height: 540px;
+    padding-bottom: clamp(16px, 4vh, 40px);
     overflow-y: auto;
+  }
+
+  /* No room for the credit's 56px band here: it sits in the smaller bottom padding,
+     right-aligned with the logo. */
+  .built-by-row {
+    right: 48px;
+    left: 48px;
+    height: clamp(16px, 4vh, 40px);
+  }
+
+  .gt-login-card .signin-alert {
+    margin-top: 8px;
+  }
+
+  .gt-login-card .field {
+    margin-top: 8px;
+  }
+
+  .gt-login-card .signin-submit {
+    margin-bottom: 12px;
+  }
+
+  .gt-login-under {
+    margin-top: 8px;
   }
 }
 

@@ -30,6 +30,10 @@ const Brandmark = ({ className }) => (
 // top right of the sign-in panel in a 40px row level with the story's app badge, 4vh
 // tall (24-36px); on phones, centred under the form at 32px. No "Developed by" label.
 //
+// "Built by EASA" credit (the theme guide's team credit): the last child of the
+// sign-in panel, bottom right in its bottom padding (centred under the card on
+// phones). Only "EASA" and its arrow are the link; it opens in a new tab.
+//
 // It only draws the screen. The app's own sign-in screen keeps its state, validation,
 // API call and messages, and passes the form's fields as `children`: this component
 // renders them inside the card, under the "Sign in" heading (the page's only h1).
@@ -123,6 +127,30 @@ export default function LoginScreen({ appName, description, icon, story, onSubmi
               <span>{footer}</span>
             </p>
           )}
+        </div>
+
+        {/* Team credit: bottom right of this panel, in its bottom padding */}
+        <div className="built-by-row">
+          <p className="built-by">
+            Built by{' '}
+            <a href="https://gencodev.tnb.com.my/easa/" target="_blank" rel="noopener noreferrer">
+              EASA
+              <svg
+                className="built-by-arrow"
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              >
+                <path d="M7 7h10v10" />
+                <path d="M7 17 17 7" />
+              </svg>
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          </p>
         </div>
       </main>
     </div>
