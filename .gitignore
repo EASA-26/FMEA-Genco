@@ -19,7 +19,73 @@ test-output/
 *.xls
 *.csv
 FMEA_Report_*.pdf
-!backend/tests/fixtures/SYNTHETIC_*.xlsx
 
 # Local Claude Code hooks (auto-commit script and its leak-guard term list)
 .claude/hooks/
+
+# Never committed: reports, office files, archives, mail files and browser-edition outputs.
+# Keep the extension list in step with FORBIDDEN_EXTENSIONS in
+# tools/pages/check_data_guard.py (test_pages_tools.py checks they match).
+*.pdf
+!design-preview/front-page-preview-rev4.pdf
+!design-preview/front-page-preview-rev5-liberation.pdf
+*.ods
+*.tsv
+*.xltx
+*.xltm
+*.doc
+*.docx
+*.docm
+*.ppt
+*.pptx
+*.odt
+*.odp
+*.rtf
+*.zip
+*.7z
+*.rar
+*.tar
+*.gz
+*.tgz
+*.bz2
+*.xz
+*.whl
+*.eml
+*.msg
+*.har
+# Local env files of any Vite mode, in any folder (Vite bakes VITE_* values into bundles)
+.env.local
+.env.*.local
+# Virtual environments, including CI's .venv-server and .venv-browser
+.venv*/
+# Browser-edition build and test outputs
+frontend/dist-pages/
+.engine-cache/
+.parity-out/
+fmea-core-*.json
+fmea-assets-*.json
+engine-paths.json
+fmea-lock.json
+tools/pages/e2e/test-results/
+tools/pages/e2e/playwright-report/
+tools/pages/e2e/blob-report/
+# The project root is an allowlist: anything else dropped into it is never committed.
+# A new top-level file or folder needs its own "!/name" line here.
+/*
+!/.claude/
+!/.env.example
+!/.github/
+!/.gitignore
+!/README.md
+!/app.py
+!/app.yaml
+!/backend/
+!/design-preview/
+!/docs/
+!/frontend/
+!/pytest.ini
+!/render.yaml
+!/requirements.txt
+!/requirements-dev.txt
+!/start-app.bat
+!/tools/

@@ -1,0 +1,746 @@
+"""Tests for the browser-edition tools in ``tools/pages/`` (spec 10.2).
+
+This file also holds the shared helpers later tasks reuse: ``REPO_ROOT``,
+``load_tool``, ``git``, ``make_repo``, ``GUARD``, ``guard``, ``run_guard`` and
+``ignored_paths``. Workbooks are SYNTHETIC only (``clean_workbook_bytes``).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+import re
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+from backend.settings import PROJECT_ROOT
+
+REPO_ROOT = PROJECT_ROOT
+
+
+def git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=check)
+
+
+def make_repo(tmp_path: Path) -> Path:
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    git(tmp_path, "init", "-q", "-b", "main")
+    git(tmp_path, "config", "user.name", "SYNTHETIC")
+    git(tmp_path, "config", "user.email", "synthetic@example.invalid")
+    git(tmp_path, "config", "core.autocrlf", "false")
+    return tmp_path
+
+
+def load_tool(relpath: str) -> types.ModuleType:
+    name = "pages_tool_" + Path(relpath).stem
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "tools" / "pages" / relpath)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+GUARD = REPO_ROOT / "tools" / "pages" / "check_data_guard.py"
+guard = load_tool("check_data_guard.py")
+
+
+def run_guard(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-I", str(GUARD), *args],
+        cwd=cwd,
+        capture_output=True,
+        text=True,
+    )
+
+
+def ignored_paths(paths: list[str]) -> set[str]:
+    """Batch form of ``git check-ignore --no-index -q <path>`` (read-only)."""
+    result = subprocess.run(
+        ["git", "check-ignore", "--no-index", "--stdin", "-z"],
+        cwd=REPO_ROOT,
+        input="\0".join(paths).encode("utf-8"),
+        capture_output=True,
+        check=False,
+    )
+    return {p for p in result.stdout.decode("utf-8").split("\0") if p}
+
+
+PLAIN = b"plain text\n"
+
+SIGNATURE_SAMPLES: dict[str, bytes] = {
+    "pdf-at-500": b"x" * 500 + bytes.fromhex("255044462d") + b"1.7\n",
+    "zip-start": bytes.fromhex("504b0304") + bytes(26),
+    "zip-end-record": b"y" * 100 + bytes.fromhex("504b0506") + bytes(18),
+    **{
+        kind: bytes.fromhex(h) + bytes(8)
+        for kind, h in {
+            "ole2": "d0cf11e0a1b11ae1",
+            "gzip": "1f8b",
+            "7z": "377abcaf271c",
+            "rar": "526172211a07",
+            "xz": "fd377a585a00",
+            "bzip2": "425a68",
+            "rtf": "7b5c727466",
+        }.items()
+    },
+}
+
+
+@pytest.mark.parametrize("ext", guard.FORBIDDEN_EXTENSIONS)
+def test_each_forbidden_extension_is_refused(ext):
+    assert len(guard.FORBIDDEN_EXTENSIONS) == 30
+    assert guard.forbidden_type(f"backend/probe{ext}", PLAIN) is not None
+
+
+def test_extension_check_ignores_case():
+    for path in ("notes/REPORT.PDF", "Data.XLSX", "Plan.Xlsm"):
+        assert guard.forbidden_type(path, PLAIN) is not None
+    assert guard.forbidden_type("notes.txt", PLAIN) is None
+
+
+@pytest.mark.parametrize("kind", sorted(SIGNATURE_SAMPLES))
+def test_each_content_signature_is_caught_in_a_txt_file(kind):
+    assert guard.forbidden_type("notes.txt", SIGNATURE_SAMPLES[kind]) is not None
+
+
+def test_design_pdfs_pass_only_with_their_pinned_content():
+    assert len(guard.REPO_ALLOWLIST) == 2
+    for rel in guard.REPO_ALLOWLIST:
+        assert guard.check_repo_file(rel, (REPO_ROOT / rel).read_bytes()) == []
+        assert guard.check_repo_file(rel, b"%" + b"PDF-1.7 SYNTHETIC\n") != []
+
+
+def test_synthetic_fixture_name_is_not_allowlisted(clean_workbook_bytes):
+    path = "backend/tests/fixtures/SYNTHETIC_x.xlsx"
+    assert guard.check_repo_file(path, clean_workbook_bytes) != []
+
+
+@pytest.mark.parametrize(
+    "path,allowed",
+    [
+        ("frontend/public/robots.txt", False),
+        ("frontend/public/favicon.svg", True),
+        ("frontend/dist/assets/a.js", True),
+        ("frontend/dist/assets/a.map", False),
+        ("frontend/dist/other.html", False),
+        ("docs/shot.png", False),
+        ("frontend/src/assets/a.png", True),
+    ],
+)
+def test_path_rules(path, allowed):
+    assert (guard.path_rule(path) is None) == allowed
+
+
+def test_tracked_tree_passes():
+    assert guard.check_git(REPO_ROOT, None) == []
+
+
+def test_staged_mode_refuses_a_renamed_workbook(tmp_path, clean_workbook_bytes):
+    repo = make_repo(tmp_path / "repo")
+    (repo / "readme.txt").write_bytes(b"SYNTHETIC\n")
+    git(repo, "add", "readme.txt")
+    ok = run_guard(repo, "staged")
+    assert ok.returncode == 0
+    assert ok.stdout.strip().splitlines()[-1] == "Data guard: OK (staged)"
+
+    (repo / "notes.txt").write_bytes(clean_workbook_bytes)
+    git(repo, "add", "notes.txt")
+    bad = run_guard(repo, "staged")
+    lines = bad.stdout.strip().splitlines()
+    assert bad.returncode == 1
+    assert any(line.startswith("notes.txt: ") for line in lines)
+    assert lines[-1] == "Data guard: 1 problem(s). Nothing may be committed or published."
+
+
+def _commit(repo: Path, name: str, data: bytes, message: str) -> None:
+    (repo / name).write_bytes(data)
+    git(repo, "add", name)
+    git(repo, "commit", "-q", "-m", message)
+
+
+def _delete_commit(repo: Path, name: str, message: str) -> None:
+    git(repo, "rm", "-q", name)
+    git(repo, "commit", "-q", "-m", message)
+
+
+def test_git_range_catches_a_workbook_added_and_deleted(tmp_path, clean_workbook_bytes):
+    repo = make_repo(tmp_path / "repo")
+    _commit(repo, "readme.txt", b"SYNTHETIC\n", "base")
+    base = git(repo, "rev-parse", "HEAD").stdout.decode().strip()
+    _commit(repo, "data.txt", clean_workbook_bytes, "add")
+    _delete_commit(repo, "data.txt", "remove")
+
+    assert guard.check_git(repo, None) == []
+    found = guard.check_git(repo, f"{base}..HEAD")
+    assert len(found) == 1
+    assert found[0].startswith("data.txt: ")
+    assert run_guard(repo, "git", "--range", f"{base}..HEAD").returncode == 1
+
+
+def test_git_range_from_zeros_checks_every_reachable_commit(tmp_path, clean_workbook_bytes):
+    repo = make_repo(tmp_path / "repo")
+    _commit(repo, "data.txt", clean_workbook_bytes, "add")
+    _delete_commit(repo, "data.txt", "remove")
+    _commit(repo, "readme.txt", b"SYNTHETIC\n", "readme")
+
+    assert guard.check_git(repo, "0" * 40 + "..HEAD") != []
+    assert guard.check_git(repo, "1" * 40 + "..HEAD") != []
+    assert guard.check_git(repo, "HEAD~1..HEAD") == []
+
+
+def test_gitignore_ignores_every_forbidden_extension():
+    probes = [f"backend/probe{ext}" for ext in guard.FORBIDDEN_EXTENSIONS]
+    assert ignored_paths(probes) == set(probes)
+
+
+def test_gitignore_block_lists_only_forbidden_extensions():
+    text = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8").replace("\r\n", "\n")
+    marker = "# Never committed: reports, office files, archives, mail files and browser-edition outputs."
+    assert marker in text
+    block = text.split(marker, 1)[1]
+    exts = re.findall(r"^\*(\.[0-9a-z]+)$", block, re.M)
+    assert exts
+    assert set(exts) <= set(guard.FORBIDDEN_EXTENSIONS)
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        ".env.local",
+        "frontend/.env.pages.local",
+        ".venv-server/x",
+        ".venv-browser/x",
+        "frontend/dist-pages/index.html",
+        ".engine-cache/x",
+        ".parity-out/x",
+        "fmea-core-0.json",
+        "fmea-assets-0.json",
+        "engine-paths.json",
+        "fmea-lock.json",
+        "tools/pages/e2e/test-results/x",
+        "tools/pages/e2e/playwright-report/x",
+        "tools/pages/e2e/blob-report/x",
+        "notes.json",
+        "shot.png",
+        ".claude/hooks/x",
+        ".claude/settings.local.json",
+    ],
+)
+def test_gitignore_ignores_outputs_and_root_drops(path):
+    assert ignored_paths([path]) == {path}
+
+
+NEW_FILES = [
+    ".github/workflows/pages.yml",
+    "backend/api/upload_rules.py",
+    "backend/api/report_rules.py",
+    "backend/browser/__init__.py",
+    "backend/browser/dispatch.py",
+    "backend/tests/test_browser_dispatch.py",
+    "backend/tests/test_browser_messages.py",
+    "backend/tests/test_pages_tools.py",
+    "frontend/src/engine/browserServer.js",
+    "frontend/src/engine/engineHost.js",
+    "frontend/src/engine/engine.worker.js",
+    "frontend/src/engine/buildInputs.js",
+    "frontend/src/engine/installCore.js",
+    "frontend/src/engine/gate.js",
+    "frontend/src/engine/serverMessages.js",
+    "frontend/src/styles/fonts.css",
+    "frontend/src/assets/fonts/x.woff2",
+    "frontend/src/assets/fonts/OFL-BarlowCondensed.txt",
+    "frontend/vite.pages.config.js",
+    "tools/pages/fetch_engine.py",
+    "tools/pages/build_core_bundle.py",
+    "tools/pages/assemble_site.py",
+    "tools/pages/check_data_guard.py",
+    "tools/pages/check_password_hash.py",
+    "tools/pages/publish_gh_pages.py",
+    "tools/pages/check_default_build.py",
+    "tools/pages/install_git_hooks.py",
+    "tools/pages/serve_site.py",
+    "tools/pages/make_large_workbook.py",
+    "tools/pages/engine-manifest.json",
+    "tools/pages/parity/native_outputs.py",
+    "tools/pages/parity/run_parity.mjs",
+    "tools/pages/parity/compare.py",
+    "tools/pages/unit/gate.test.mjs",
+    "tools/pages/unit/fakes.mjs",
+    "tools/pages/unit/gate-vectors.json",
+    "tools/pages/e2e/package.json",
+    "tools/pages/e2e/package-lock.json",
+    "tools/pages/e2e/playwright.config.js",
+    "tools/pages/e2e/logging_proxy.py",
+    "tools/pages/e2e/background-hosts.json",
+    "tools/pages/e2e/tests/01-signin.spec.js",
+    "tools/pages/e2e/tests/fixtures.js",
+    "tools/pages/e2e/tests/global-setup.js",
+]
+
+
+def test_gitignore_keeps_tracked_and_new_files_addable():
+    out = subprocess.run(
+        ["git", "ls-files", "-z"], cwd=REPO_ROOT, capture_output=True, check=True
+    ).stdout.decode("utf-8")
+    tracked = [p for p in out.split("\0") if p]
+    assert ignored_paths(tracked + NEW_FILES) == set()
+
+
+def test_new_tool_and_test_files_pass_the_guard():
+    out = subprocess.run(
+        ["git", "ls-files", "--others", "--exclude-standard", "-z"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        check=True,
+    ).stdout.decode("utf-8")
+    untracked = [p for p in out.split("\0") if p]
+    if not untracked:
+        pytest.skip("no untracked files to check")
+    problems: dict[str, list[str]] = {}
+    for path in untracked:
+        data = (REPO_ROOT / path).read_bytes()
+        if b"\0" not in data:
+            data = data.replace(b"\r\n", b"\n")
+        found = guard.check_repo_file(path, data)
+        if found:
+            problems[path] = found
+    assert problems == {}
+
+
+# ---------------------------------------------------------------- Task 2: site and gh-pages modes
+
+ENGINE_NAMES = (
+    "pyodide.mjs", "pyodide.asm.mjs", "pyodide.asm.wasm", "python_stdlib.zip",
+    "synthetic_a-1.0-py3-none-any.whl", "synthetic_b-1.0-py3-none-any.whl",
+    *(f"synthetic-{i}.txt" for i in range(8)),
+)
+LOCK = b'{"info":{},"packages":{}}'
+FAKE_PDF = b"%" + b"PDF-1.7 SYNTHETIC"
+
+
+def write_named(site: Path, stem: str, obj: dict) -> Path:
+    data = guard.canonical_json(obj)
+    path = site / "engine" / f"{stem}-{hashlib.sha256(data).hexdigest()[:12]}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def make_site(tmp_path: Path) -> tuple[Path, dict]:
+    site = tmp_path / "site"
+    contents = {n: f"SYNTHETIC engine file {n}\n".encode() for n in ENGINE_NAMES}
+    manifest = {
+        "v": 1,
+        "pyodide": "314.0.8",
+        "files": [
+            {"name": n, "source": "synthetic", "sha256": hashlib.sha256(contents[n]).hexdigest()}
+            for n in sorted(contents)
+        ],
+    }
+    site.mkdir(parents=True)
+    (site / "index.html").write_bytes(b"<!doctype html><title>SYNTHETIC</title>\n")
+    (site / "favicon.svg").write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'/>\n")
+    (site / ".nojekyll").write_bytes(b"")
+    (site / "gate.json").write_bytes(b'{"v": 1, "hash": "SYNTHETIC-not-a-hash"}')
+    (site / "assets").mkdir()
+    (site / "assets" / "index-SYNTHETIC.js").write_bytes(b"// SYNTHETIC\n")
+    write_named(site, "fmea-core", {"v": 1, "files": {"backend/__init__.py": ""}, "binary": {}})
+    write_named(site, "fmea-assets", {
+        "v": 1, "files": {"backend/assets/fonts/LICENSE-LiberationFonts.txt": "SYNTHETIC"}, "binary": {},
+    })
+    folder = site / "engine" / guard.engine_folder_name(manifest, LOCK)
+    folder.mkdir()
+    for name, data in contents.items():
+        (folder / name).write_bytes(data)
+    (folder / "fmea-lock.json").write_bytes(LOCK)
+    return site, manifest
+
+
+_PAGES_TEMPLATES: dict[str, Path] = {}
+
+
+def _build_pages_with_try(repo_dir: Path, site: Path) -> Path:
+    repo = make_repo(repo_dir)
+    forwarder = b"<!-- SYNTHETIC forwarder -->\n"
+    (repo / "index.html").write_bytes(forwarder)
+    (repo / "404.html").write_bytes(forwarder)
+    (repo / ".nojekyll").write_bytes(b"")
+    shutil.copytree(site, repo / "try")
+    (repo / "try" / "retention.json").write_bytes(b"{}\n")
+    paths = [p.relative_to(repo).as_posix() for p in repo.rglob("*") if p.is_file() and ".git" not in p.relative_to(repo).parts[:1]]
+    git(repo, "add", "--", *paths)
+    return repo
+
+
+def pages_with_try(tmp_path: Path, site: Path) -> Path:
+    """The forwarder root with a try/ site, every file staged.
+
+    The repository is built once per site content and copied (.git included) for
+    each test, because every git process costs seconds on this PC.
+    """
+    key = hashlib.sha256(json.dumps(guard.tree_hashes(site), sort_keys=True).encode()).hexdigest()
+    template = _PAGES_TEMPLATES.get(key)
+    if template is None:
+        import atexit
+        import tempfile
+
+        holder = Path(tempfile.mkdtemp(prefix="fmea-test-template-"))
+        atexit.register(shutil.rmtree, holder, True)
+        template = _build_pages_with_try(holder / "gh", site)
+        # Fewer files make each copy cheaper: pack the loose objects, drop the sample hooks.
+        git(template, "gc", "-q", "--prune=now")
+        shutil.rmtree(template / ".git" / "hooks", ignore_errors=True)
+        _PAGES_TEMPLATES[key] = template
+    return shutil.copytree(template, tmp_path / "gh")
+
+
+def stage(repo: Path, relpath: str, data: bytes) -> None:
+    path = repo / relpath
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    git(repo, "add", "--", relpath)
+
+
+def fails(problems: list[str], path: str) -> bool:
+    return any(line.startswith(path + ": ") for line in problems)
+
+
+def manifest_file(tmp_path: Path, manifest: dict) -> Path:
+    mf = tmp_path / "m.json"
+    mf.write_text(json.dumps(manifest), encoding="utf-8")
+    return mf
+
+
+def engine_of(site: Path) -> str:
+    return next(p.name for p in (site / "engine").iterdir() if p.is_dir())
+
+
+def test_site_accepts_an_assembled_tree(tmp_path):
+    site, m = make_site(tmp_path)
+    assert guard.check_site(site, m) == []
+    done = run_guard(tmp_path, "site", str(site), "--manifest", str(manifest_file(tmp_path, m)))
+    assert done.returncode == 0, done.stdout
+    assert done.stdout.splitlines()[-1] == "Data guard: OK (site)"
+
+
+@pytest.mark.parametrize(
+    "rel", ["notes.txt", "assets/a.map", "engine/extra.json",
+            "engine/{engine}/micropip-0.0.0-py3-none-any.whl"],
+)
+def test_site_refuses_unlisted_paths(tmp_path, rel):
+    site, m = make_site(tmp_path)
+    rel = rel.format(engine=engine_of(site))
+    (site / rel).parent.mkdir(parents=True, exist_ok=True)
+    (site / rel).write_bytes(b"SYNTHETIC\n")
+    assert fails(guard.check_site(site, m), rel)
+
+
+def test_site_refuses_engine_file_with_wrong_sha256(tmp_path):
+    site, m = make_site(tmp_path)
+    rel = f"engine/{engine_of(site)}/pyodide.mjs"
+    (site / rel).write_bytes(b"SYNTHETIC other\n")
+    assert fails(guard.check_site(site, m), rel)
+
+
+def test_site_refuses_names_not_matching_content(tmp_path):
+    site, m = make_site(tmp_path)
+    core = next((site / "engine").glob("fmea-core-*.json"))
+    core.rename(site / "engine" / "fmea-core-000000000000.json")
+    assert fails(guard.check_site(site, m), "engine/fmea-core-000000000000.json")
+    site2, m2 = make_site(tmp_path / "two")
+    (site2 / "engine" / engine_of(site2)).rename(site2 / "engine" / "py-314.0.8-000000000000")
+    assert fails(guard.check_site(site2, m2), "engine/py-314.0.8-000000000000")
+
+
+@pytest.mark.parametrize("mod", ["backend/main.py", "backend/api/upload.py", "backend/auth/service.py"])
+def test_site_refuses_core_json_listing_a_server_module(tmp_path, mod):
+    site, m = make_site(tmp_path)
+    next((site / "engine").glob("fmea-core-*.json")).unlink()
+    new = write_named(site, "fmea-core", {"v": 1, "files": {mod: ""}, "binary": {}})
+    assert fails(guard.check_site(site, m), new.relative_to(site).as_posix())
+
+
+@pytest.mark.parametrize("how", ["v2", "hash5", "extra", "delete", "nonempty"])
+def test_site_refuses_bad_gate_json_and_nojekyll(tmp_path, how):
+    site, m = make_site(tmp_path)
+    gate = {
+        "v2": b'{"v": 2, "hash": "x"}',
+        "hash5": b'{"v": 1, "hash": 5}',
+        "extra": b'{"v": 1, "hash": "x", "extra": 1}',
+    }
+    if how in gate:
+        (site / "gate.json").write_bytes(gate[how])
+    elif how == "delete":
+        (site / ".nojekyll").unlink()
+    else:
+        (site / ".nojekyll").write_bytes(b"x")
+    assert guard.check_site(site, m) != []
+
+
+def test_site_refuses_forbidden_content_outside_the_engine(tmp_path):
+    site, m = make_site(tmp_path)
+    (site / "assets" / "a.png").write_bytes(FAKE_PDF)
+    assert fails(guard.check_site(site, m), "assets/a.png")
+
+
+def test_site_files_list_detects_changes_after_assembly(tmp_path):
+    site, m = make_site(tmp_path)
+    lst = tmp_path / "files.txt"
+    guard.write_hash_list(lst, guard.tree_hashes(site))
+    assert guard.read_hash_list(lst) == guard.tree_hashes(site)
+    assert guard.check_site(site, m, lst) == []
+    (site / "assets" / "extra.js").write_bytes(b"// SYNTHETIC\n")
+    assert fails(guard.check_site(site, m, lst), "assets/extra.js")
+    (site / "assets" / "extra.js").unlink()
+    (site / "index.html").write_bytes(b"<!doctype html><title>SYNTHETIC!</title>\n")
+    assert fails(guard.check_site(site, m, lst), "index.html")
+
+
+def test_gh_pages_forwarder_root_with_try_site_passes(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    assert guard.check_gh_pages(pages, m) == []
+    assert guard.check_gh_pages(pages, m, index=True, target="try", site=site) == []
+    done = run_guard(
+        tmp_path, "gh-pages", str(pages), "--index", "--target", "try",
+        "--site", str(site), "--manifest", str(manifest_file(tmp_path, m)),
+    )
+    assert done.returncode == 0, done.stdout
+    assert done.stdout.splitlines()[-1] == "Data guard: OK (gh-pages)"
+
+
+def test_gh_pages_root_site_passes(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = make_repo(tmp_path / "gh-root")
+    shutil.copytree(site, pages, dirs_exist_ok=True)
+    (pages / "retention.json").write_bytes(b"{}\n")
+    paths = [p.relative_to(pages).as_posix() for p in pages.rglob("*")
+             if p.is_file() and p.relative_to(pages).parts[0] != ".git"]
+    git(pages, "add", "--", *paths)
+    assert guard.check_gh_pages(pages, m) == []
+    assert guard.check_gh_pages(pages, m, index=True, target="root", site=site) == []
+    stage(pages, "try/index.html", b"<!doctype html><title>SYNTHETIC</title>\n")
+    assert guard.check_gh_pages(pages, m, index=True, target="root", site=site) != []
+
+
+@pytest.mark.parametrize(
+    "extra,target",
+    [("notes.md", None), ("try/404.html", None), ("other/index.html", None), (None, "root")],
+)
+def test_gh_pages_refuses_other_paths(tmp_path, extra, target):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    if extra:
+        stage(pages, extra, b"SYNTHETIC\n")
+    assert guard.check_gh_pages(pages, m, target=target) != []
+
+
+def test_gh_pages_target_folder_must_equal_site(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    stage(pages, "try/index.html", b"<!doctype html><title>SYNTHETIC?</title>\n")
+    assert guard.check_gh_pages(pages, m) == []
+    assert guard.check_gh_pages(pages, m, target="try", site=site) != []
+
+
+OLD_ENGINE = "try/engine/py-314.0.8-aaaaaaaaaaaa/"
+
+
+def retained_setup(tmp_path: Path):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    stdlib = b"SYNTHETIC old stdlib\n"
+    oldjs = b"// SYNTHETIC old\n"
+    stage(pages, OLD_ENGINE + "python_stdlib.zip", stdlib)
+    stage(pages, "try/assets/index-OLD.js", oldjs)
+    entries = {
+        "engine/py-314.0.8-aaaaaaaaaaaa/python_stdlib.zip": hashlib.sha256(stdlib).hexdigest(),
+        "assets/index-OLD.js": hashlib.sha256(oldjs).hexdigest(),
+    }
+    return site, m, pages, entries
+
+
+def write_retention(pages: Path, entries: dict, date: str = "2026-12-10") -> None:
+    obj = {k: {"superseded": date, "sha256": v} for k, v in entries.items()}
+    stage(pages, "try/retention.json", json.dumps(obj).encode())
+
+
+def test_gh_pages_retained_files(tmp_path):
+    site, m, pages, entries = retained_setup(tmp_path)
+    write_retention(pages, entries)
+    assert guard.check_gh_pages(pages, m, target="try", site=site) == []
+
+
+@pytest.mark.parametrize(
+    "case", ["zip-changed", "entry-removed", "not-a-map", "bad-date", "retained-pdf", "retained-png"]
+)
+def test_gh_pages_retained_files_refused(tmp_path, case):
+    site, m, pages, entries = retained_setup(tmp_path)
+    if case == "zip-changed":
+        write_retention(pages, entries)
+        stage(pages, OLD_ENGINE + "python_stdlib.zip", b"SYNTHETIC changed\n")
+    elif case == "entry-removed":
+        del entries["engine/py-314.0.8-aaaaaaaaaaaa/python_stdlib.zip"]
+        write_retention(pages, entries)
+    elif case == "not-a-map":
+        stage(pages, "try/retention.json", b"[]")
+    elif case == "bad-date":
+        write_retention(pages, entries, date="2026-13-40")
+    elif case == "retained-png":
+        stage(pages, "try/assets/index-OLD.png", FAKE_PDF)
+        entries["assets/index-OLD.png"] = hashlib.sha256(FAKE_PDF).hexdigest()
+        write_retention(pages, entries)
+        problems = guard.check_gh_pages(pages, m, target="try", site=site)
+        assert (
+            "try/assets/index-OLD.png: retained file of a forbidden type outside an engine folder"
+            in problems
+        )
+        return
+    else:
+        stage(pages, OLD_ENGINE + "report.pdf", FAKE_PDF)
+        entries["engine/py-314.0.8-aaaaaaaaaaaa/report.pdf"] = hashlib.sha256(FAKE_PDF).hexdigest()
+        write_retention(pages, entries)
+    assert guard.check_gh_pages(pages, m, target="try", site=site) != []
+
+
+def test_gh_pages_index_mode_reads_staged_content(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    stage(pages, "try/assets/a.png", FAKE_PDF)
+    (pages / "try" / "assets" / "a.png").write_bytes(b"SYNTHETIC png\n")
+    assert guard.check_gh_pages(pages, m) == []
+    assert guard.check_gh_pages(pages, m, index=True) != []
+
+
+def test_output_dir_defaults_to_a_new_temp_folder():
+    one, two = guard.output_dir(None), guard.output_dir(None)
+    other = guard.output_dir(None, prefix="fmea-x-")
+    try:
+        assert one != two and one.is_dir() and two.is_dir()
+        assert one.name.startswith("fmea-pages-") and two.name.startswith("fmea-pages-")
+        assert not any(one.iterdir()) and not any(two.iterdir())
+        assert other.name.startswith("fmea-x-")
+    finally:
+        for folder in (one, two, other):
+            shutil.rmtree(folder, ignore_errors=True)
+
+
+def test_output_dir_refuses_an_unignored_path_in_the_work_tree(tmp_path, capsys):
+    repo = make_repo(tmp_path / "repo")
+    (repo / ".gitignore").write_text(".parity-out/\n", encoding="utf-8")
+    with pytest.raises(SystemExit) as info:
+        guard.output_dir(str(repo / "out"))
+    assert info.value.code == 2
+    assert "Refusing to write inside the work tree: " in capsys.readouterr().err
+    assert not (repo / "out").exists()
+    assert guard.output_dir(str(repo / ".parity-out")).is_dir()
+    assert guard.output_dir(str(tmp_path / "free")).is_dir()
+
+
+def test_site_refuses_a_symlink(tmp_path):
+    site, m = make_site(tmp_path)
+    try:
+        (site / "assets" / "linked.js").symlink_to(site / "index.html")
+        (site / "assets" / "linked-dir").symlink_to(site / "engine", target_is_directory=True)
+        (site / "assets" / "broken.js").symlink_to(site / "nowhere")
+    except (OSError, NotImplementedError):
+        pytest.skip("this OS or account cannot create symbolic links")
+    problems = guard.check_site(site, m)
+    for rel in ("assets/linked.js", "assets/linked-dir", "assets/broken.js"):
+        assert f"{rel}: not a regular file" in problems
+
+
+def test_gh_pages_refuses_a_symlink_entry(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = pages_with_try(tmp_path, site)
+    blob = subprocess.run(
+        ["git", "-C", str(pages), "hash-object", "-w", "--stdin"],
+        input=b"index.html", capture_output=True, check=True,
+    ).stdout.decode().strip()
+    git(pages, "update-index", "--add", "--cacheinfo", f"120000,{blob},try/assets/link.js")
+    for index in (True, False):
+        assert "try/assets/link.js: not a regular file" in guard.check_gh_pages(pages, m, index=index)
+
+
+def test_gh_pages_empty_root_is_not_accepted(tmp_path):
+    site, m = make_site(tmp_path)
+    pages = make_repo(tmp_path / "gh-empty-root")
+    shutil.copytree(site, pages / "try")
+    (pages / "try" / "retention.json").write_bytes(b"{}\n")
+    paths = [p.relative_to(pages).as_posix() for p in pages.rglob("*")
+             if p.is_file() and p.relative_to(pages).parts[0] != ".git"]
+    git(pages, "add", "--", *paths)
+    assert fails(guard.check_gh_pages(pages, m), ".nojekyll")
+
+
+# --- install_git_hooks.py (local safety net, item 13d) ---
+
+hooks = load_tool("install_git_hooks.py")
+INSTALLER = REPO_ROOT / "tools" / "pages" / "install_git_hooks.py"
+
+
+def test_installer_writes_hook_and_exclude_once(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    common = repo / ".git"
+    assert len(hooks.EXCLUDE_LINES) == 26
+    assert hooks.EXCLUDE_LINES[0] == "/.env"
+    assert hooks.EXCLUDE_LINES[-1] == "*.har"
+    assert hooks.install(repo) == ["hooks/fmea_data_guard.py", "hooks/pre-commit", "info/exclude"]
+    assert hooks.install(repo) == []
+    assert (common / "hooks" / "pre-commit").read_bytes() == hooks.PRE_COMMIT.encode()
+    assert (common / "hooks" / "fmea_data_guard.py").read_bytes() == GUARD.read_bytes()
+    lines = (common / "info" / "exclude").read_text(encoding="utf-8").splitlines()
+    for line in hooks.EXCLUDE_LINES:
+        assert lines.count(line) == 1
+
+
+def test_installed_hook_refuses_a_renamed_workbook(tmp_path, clean_workbook_bytes):
+    repo = make_repo(tmp_path / "repo")
+    (repo / "readme.txt").write_bytes(b"SYNTHETIC\n")
+    git(repo, "add", "readme.txt")
+    git(repo, "commit", "-q", "-m", "SYNTHETIC")
+    hooks.install(repo)
+    (repo / "ok.txt").write_bytes(b"SYNTHETIC ok\n")
+    git(repo, "add", "ok.txt")
+    git(repo, "commit", "-q", "-m", "SYNTHETIC")
+    before = git(repo, "rev-list", "--count", "HEAD").stdout
+    (repo / "notes.txt").write_bytes(clean_workbook_bytes)
+    git(repo, "add", "notes.txt")
+    r = git(repo, "commit", "-q", "-m", "SYNTHETIC", check=False)
+    assert r.returncode != 0
+    assert "notes.txt: " in (r.stdout + r.stderr).decode()
+    assert git(repo, "rev-list", "--count", "HEAD").stdout == before
+
+
+def test_installer_refuses_to_replace_a_foreign_pre_commit(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    common = repo / ".git"
+    foreign = common / "hooks" / "pre-commit"
+    foreign.parent.mkdir(parents=True, exist_ok=True)
+    foreign.write_bytes(b"#!/bin/sh\nexit 0\n")
+    exclude = common / "info" / "exclude"
+    exclude_before = exclude.read_bytes() if exclude.exists() else None
+    with pytest.raises(RuntimeError):
+        hooks.install(repo)
+    r = subprocess.run([sys.executable, str(INSTALLER)], cwd=repo, capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "A different pre-commit hook already exists; nothing was changed." in r.stdout + r.stderr
+    assert foreign.read_bytes() == b"#!/bin/sh\nexit 0\n"
+    assert (exclude.read_bytes() if exclude.exists() else None) == exclude_before
+    assert not (common / "hooks" / "fmea_data_guard.py").exists()
+
+
+def test_exclude_lines_keep_site_files_addable_without_gitignore(tmp_path):
+    repo = make_repo(tmp_path / "repo")
+    hooks.install(repo)
+    for p in (".env", "a.xlsx", "a.pdf"):
+        assert git(repo, "check-ignore", "-q", p, check=False).returncode == 0, p
+    for p in ("index.html", "gate.json", "engine/py-314.0.8-000000000000/python_stdlib.zip",
+              "x-1.0-py3-none-any.whl"):
+        assert git(repo, "check-ignore", "-q", p, check=False).returncode == 1, p
