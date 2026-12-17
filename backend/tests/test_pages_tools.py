@@ -744,3 +744,211 @@ def test_exclude_lines_keep_site_files_addable_without_gitignore(tmp_path):
     for p in ("index.html", "gate.json", "engine/py-314.0.8-000000000000/python_stdlib.zip",
               "x-1.0-py3-none-any.whl"):
         assert git(repo, "check-ignore", "-q", p, check=False).returncode == 1, p
+
+
+# ---------------------------------------------------------------- Task 10: engine pin and download
+
+import base64  # noqa: E402
+import io  # noqa: E402
+import tarfile  # noqa: E402
+from collections import Counter  # noqa: E402
+
+
+def fetch_tool():
+    return load_tool("fetch_engine.py")
+
+
+@pytest.fixture
+def fe():
+    return fetch_tool()
+
+
+def synthetic_wheel(file_name: str) -> bytes:
+    return b"SYNTHETIC wheel " + file_name.encode()
+
+
+def synthetic_lock(**versions: str) -> dict:
+    fe = fetch_tool()
+    depends = {
+        "pydantic": ["pydantic-core", "annotated-types", "typing-extensions", "typing-inspection"],
+        "pydantic-core": ["typing-extensions"],
+        "typing-inspection": ["typing-extensions"],
+    }
+    packages: dict[str, dict] = {}
+    for name, default in fe.LOCK_WHEELS.items():
+        version = versions.get(name.replace("-", "_"), default)
+        file_name = f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+        key = "typing_extensions" if name == "typing-extensions" else name
+        packages[key] = {
+            "name": name, "version": version, "file_name": file_name,
+            "sha256": hashlib.sha256(synthetic_wheel(file_name)).hexdigest(),
+            "imports": [name.replace("-", "_")], "depends": depends.get(name, []),
+            "install_dir": "site", "package_type": "package", "unvendored_tests": False,
+            "tool": "synthetic",
+        }
+    packages["micropip"] = {
+        "name": "micropip", "version": "0.0.0", "file_name": "micropip-0.0.0-py3-none-any.whl",
+        "sha256": hashlib.sha256(synthetic_wheel("micropip-0.0.0-py3-none-any.whl")).hexdigest(),
+        "imports": ["micropip"], "depends": ["packaging"], "install_dir": "site",
+        "package_type": "package", "unvendored_tests": False, "tool": "synthetic",
+    }
+    return {"info": {"arch": "wasm32", "python": "3.14.2", "version": "314.0.8"}, "packages": packages}
+
+
+def synthetic_sources(lock: dict | None = None) -> dict[str, bytes]:
+    fe = fetch_tool()
+    lock = synthetic_lock() if lock is None else lock
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        members = {f"package/{n}": b"SYNTHETIC " + n.encode() for n in fe.RUNTIME_FILES}
+        members["package/pyodide-lock.json"] = json.dumps(lock).encode()
+        for member, data in members.items():
+            info = tarfile.TarInfo(member)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    tarball = buffer.getvalue()
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode()
+    sources: dict[str, bytes] = {
+        fe.NPM_TARBALL: tarball,
+        fe.NPM_METADATA: json.dumps({"dist": {"tarball": fe.NPM_TARBALL, "integrity": integrity}}).encode(),
+    }
+    for entry in lock["packages"].values():
+        sources[fe.PYODIDE_CDN + entry["file_name"]] = synthetic_wheel(entry["file_name"])
+    for name, version in fe.PYPI_WHEELS.items():
+        f = f"{name.replace('-', '_')}-{version}-py3-none-any.whl"
+        w = "https://files.pythonhosted.org/packages/00/" + f
+        sources[f"https://pypi.org/pypi/{name}/{version}/json"] = json.dumps({"urls": [
+            {"packagetype": "sdist"},
+            {"packagetype": "bdist_wheel", "filename": f, "url": w,
+             "digests": {"sha256": hashlib.sha256(synthetic_wheel(f)).hexdigest()}},
+        ]}).encode()
+        sources[w] = synthetic_wheel(f)
+    return sources
+
+
+def fake_opener(sources, calls: list[str]):
+    def opener(url: str) -> bytes:
+        calls.append(url)
+        if url not in sources:
+            raise OSError(url)
+        return sources[url]
+    return opener
+
+
+def _wheel_urls(fe, m: dict) -> list[str]:
+    return [e["url"] for e in m["files"] if e["source"] != "npm"]
+
+
+def test_fetch_downloads_and_verifies_every_file(fe, tmp_path):
+    sources = synthetic_sources()
+    m = fe.pin(tmp_path / "pin", fake_opener(sources, []))
+    cache, calls = tmp_path / "cache", []
+    assert fe.fetch(m, cache, fake_opener(sources, calls)) == []
+    assert len(m["files"]) == 14
+    for entry in m["files"]:
+        data = (cache / "files" / entry["name"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == entry["sha256"]
+    assert (cache / "pyodide-314.0.8.tgz").read_bytes() == sources[fe.NPM_TARBALL]
+    assert sorted(calls) == sorted([fe.NPM_TARBALL, *_wheel_urls(fe, m)])
+    assert len(calls) == 11
+
+
+def test_fetch_names_a_file_whose_checksum_differs(fe, tmp_path, monkeypatch, capsys):
+    sources = synthetic_sources()
+    m = fe.pin(tmp_path / "pin", fake_opener(sources, []))
+    victim = next(e for e in m["files"] if e["source"] == "pyodide")
+    sources[victim["url"]] = b"changed"
+    path = tmp_path / "m.json"
+    path.write_text(json.dumps(m), encoding="utf-8")
+    monkeypatch.setattr(fe, "download", fake_opener(sources, []))
+    cache = tmp_path / "cache"
+    assert fe.main(["--cache", str(cache), "--manifest", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert f"{victim['name']}: sha256 differs from engine-manifest.json" in out
+    assert out.rstrip("\n").endswith("Engine files: 1 problem(s). Nothing may be published.")
+    assert not (cache / "files" / victim["name"]).exists()
+
+
+def test_fetch_checks_npm_integrity(fe, tmp_path):
+    sources = synthetic_sources()
+    m = fe.pin(tmp_path / "pin", fake_opener(sources, []))
+    other = dict(sources)
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+        for n in fe.RUNTIME_FILES:
+            data = b"DIFFERENT " + n.encode()
+            info = tarfile.TarInfo("package/" + n)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    other[fe.NPM_TARBALL] = buffer.getvalue()
+    cache = tmp_path / "cache"
+    problems = fe.fetch(m, cache, fake_opener(other, []))
+    assert problems == ["pyodide-314.0.8.tgz: npm integrity differs from engine-manifest.json"]
+    assert not (cache / "pyodide-314.0.8.tgz").exists()
+    for n in fe.RUNTIME_FILES:
+        assert not (cache / "files" / n).exists()
+
+
+def test_fetch_reuses_a_verified_cache(fe, tmp_path):
+    sources = synthetic_sources()
+    m = fe.pin(tmp_path / "pin", fake_opener(sources, []))
+    cache = tmp_path / "cache"
+    assert fe.fetch(m, cache, fake_opener(sources, [])) == []
+    calls: list[str] = []
+    assert fe.fetch(m, cache, fake_opener(sources, calls)) == []
+    assert calls == []
+    victim = next(e for e in m["files"] if e["source"] == "pypi")
+    target = cache / "files" / victim["name"]
+    target.write_bytes(target.read_bytes() + b"x")
+    assert fe.fetch(m, cache, fake_opener(sources, calls)) == []
+    assert calls == [victim["url"]]
+
+
+def test_pin_builds_the_manifest_from_metadata(fe, tmp_path):
+    sources = synthetic_sources()
+    m = fe.pin(tmp_path / "pin", fake_opener(sources, []))
+    tarball = sources[fe.NPM_TARBALL]
+    assert m["v"] == 1 and m["pyodide"] == "314.0.8"
+    assert m["npm"] == {
+        "tarball": fe.NPM_TARBALL,
+        "integrity": "sha512-" + base64.b64encode(hashlib.sha512(tarball).digest()).decode(),
+    }
+    names = [e["name"] for e in m["files"]]
+    assert len(names) == 14 and names == sorted(names)
+    assert Counter(e["source"] for e in m["files"]) == {"npm": 4, "pyodide": 7, "pypi": 3}
+    for e in m["files"]:
+        if e["source"] == "npm":
+            assert e["member"] == "package/" + e["name"]
+        if e["source"] == "pyodide":
+            assert e["url"] == fe.PYODIDE_CDN + e["name"]
+    assert not any("micropip" in n for n in names)
+    assert (tmp_path / "pin" / "pyodide-314.0.8.tgz").read_bytes() == tarball
+    with pytest.raises(ValueError, match="pillow"):
+        fe.pin(tmp_path / "pin2", fake_opener(synthetic_sources(synthetic_lock(pillow="12.1.0")), []))
+
+
+def test_pin_write_refuses_a_tracked_path(fe, capsys):
+    assert fe._write_target_ok(REPO_ROOT / "README.md") is False
+    assert fe._write_target_ok(REPO_ROOT / "tools/pages/engine-manifest.json") is True
+
+
+def test_committed_manifest_pins_14_files(fe):
+    text = (REPO_ROOT / "tools/pages/engine-manifest.json").read_text(encoding="utf-8")
+    m = json.loads(text)
+    assert text == json.dumps(m, indent=2, sort_keys=True) + "\n"
+    assert m["v"] == 1 and m["pyodide"] == "314.0.8"
+    names = [e["name"] for e in m["files"]]
+    assert len(names) == 14 == len(set(names))
+    assert Counter(e["source"] for e in m["files"]) == {"npm": 4, "pyodide": 7, "pypi": 3}
+    for e in m["files"]:
+        assert re.fullmatch(r"[0-9a-f]{64}", e["sha256"])
+    assert m["npm"]["integrity"].startswith("sha512-")
+    assert m["npm"]["tarball"] == fe.NPM_TARBALL
+    for e in m["files"]:
+        if e["source"] == "pyodide":
+            assert e["url"].startswith(fe.PYODIDE_CDN)
+        if e["source"] == "pypi":
+            assert e["url"].startswith("https://files.pythonhosted.org/")
+    pyodide = {fe.normalise(e["package"]): e["version"] for e in m["files"] if e["source"] == "pyodide"}
+    pypi = {fe.normalise(e["package"]): e["version"] for e in m["files"] if e["source"] == "pypi"}
+    assert pyodide == fe.LOCK_WHEELS and pypi == fe.PYPI_WHEELS
