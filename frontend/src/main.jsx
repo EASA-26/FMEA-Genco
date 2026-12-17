@@ -11,6 +11,9 @@ import './styles/review.css';
 import './styles/export.css';
 import './styles/login-blueprint.css';
 
+// Pages build: load the chart chunk at start, so an open tab never needs it after an update (spec 4.6).
+if (import.meta.env.MODE === 'pages') import('./components/StrategyPie.jsx');
+
 createRoot(document.getElementById('root')).render(
   <StrictMode>
     <App />
