@@ -56,6 +56,12 @@
       "match": false
     },
     {
+      "name": "lone-surrogate-vs-replacement-char",
+      "password": "a\ud800b",
+      "hash": "scrypt$1024$8$1$1rDwoWwsyDN6yZ3QAJ5Qbg==$z0wSL6ylwzglLg9U0vZSoXFZ4tJQTNhKaHYWWpg9kNs=",
+      "match": false
+    },
+    {
       "name": "match-int-with-underscore",
       "password": "AjWX7yK3ufjRPwkQ",
       "hash": "scrypt$1_024$8$1$2dnwwVpgWKRrsEmy0qNeQA==$Tjn/jseJYXUcqBjchHC/9ar6LMmTAxbNW4eP2OYC8Ow=",

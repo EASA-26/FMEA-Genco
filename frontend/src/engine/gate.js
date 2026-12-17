@@ -65,6 +65,8 @@ const utf8 = (text) => new TextEncoder().encode(text);
 
 export async function verifyPassword(password, encoded) {
   if (typeof password !== 'string') return false;
+  // Python's strict UTF-8 encoding refuses a lone surrogate; so must the page.
+  if (!password.isWellFormed()) return false;
   try {
     const parsed = parseHash(encoded);
     if (parsed === null) return false;
