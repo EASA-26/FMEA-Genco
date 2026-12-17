@@ -48,6 +48,6 @@ export async function installCore(pyodide, bundles, { maxUploadMb, root = '/fmea
   const dispatch = pyodide.pyimport('backend.browser.dispatch');
   const engine = dispatch.BrowserEngine.callKwargs({ max_upload_mb: maxUploadMb });
   dispatch.destroy?.();
-  engine.warm_up().destroy?.();
+  engine.warm_up(); // Python None arrives in JS as undefined: nothing to destroy
   return engine;
 }

@@ -39,6 +39,8 @@ export class FakePyodide {
       engine[method] = (...args) => {
         engine.calls.push([method, ...args]);
         log.push('call ' + method);
+        // Real Python None crosses into JS as undefined, so warm_up() returns undefined.
+        if (method === 'warm_up') return undefined;
         const reply = replies[method];
         const dict = typeof reply === 'function' ? reply(...args) : reply ?? { status: 200 };
         return { toJs: () => ({ ...dict }), destroy() {} };
