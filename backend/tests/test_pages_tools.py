@@ -1142,3 +1142,72 @@ def test_bundle_out_inside_the_work_tree_is_refused(bcb, tmp_path, capsys):
         ])
     assert info.value.code == 2
     assert f"Refusing to write inside the work tree: {repo / 'out'} is not ignored by git" in capsys.readouterr().err
+
+
+# --- Task 13: in-page password check (gate.js) and its vectors ---------------
+
+GATE_VECTORS = REPO_ROOT / "tools" / "pages" / "unit" / "gate-vectors.json"
+GATE_JS = REPO_ROOT / "frontend" / "src" / "engine" / "gate.js"
+GATE_VECTOR_NAMES = [
+    "match-basic",
+    "wrong-password",
+    "match-hash-with-surrounding-spaces",
+    "match-spaced-multiword-password",
+    "no-match-trailing-space-added",
+    "match-accented-password",
+    "match-emoji-password",
+    "match-1024-emoji-code-points",
+    "lone-surrogate-fails",
+    "match-int-with-underscore",
+    "malformed-five-parts",
+    "malformed-seven-parts",
+    "malformed-algorithm",
+    "malformed-n-not-int",
+    "malformed-r-not-int",
+    "malformed-p-not-int",
+    "malformed-salt-not-base64",
+    "malformed-key-not-base64",
+    "malformed-salt-missing-padding",
+    "malformed-key-inner-space",
+    "malformed-salt-urlsafe-chars",
+    "malformed-n-1",
+    "malformed-n-3",
+    "malformed-n-2-pow-18",
+    "malformed-r-0",
+    "malformed-r-17",
+    "malformed-p-0",
+    "malformed-p-5",
+    "malformed-empty-salt",
+    "malformed-key-15-bytes",
+    "malformed-key-65-bytes",
+]
+
+
+def test_gate_vectors_agree_with_passwords_py():
+    from backend.auth.passwords import is_password_hash, verify_password
+
+    data = json.loads(GATE_VECTORS.read_text(encoding="utf-8"))
+    assert data["v"] == 1
+    for v in data["vectors"]:
+        assert verify_password(v["password"], v["hash"]) is v["match"], v["name"]
+        assert is_password_hash(v["hash"]) is not v["name"].startswith("malformed-"), v["name"]
+
+
+def test_gate_vectors_cover_every_rule():
+    data = json.loads(GATE_VECTORS.read_text(encoding="utf-8"))
+    names = [v["name"] for v in data["vectors"]]
+    assert len(names) == len(set(names))
+    assert set(GATE_VECTOR_NAMES) <= set(names)
+    for v in data["vectors"]:
+        assert v["match"] is v["name"].startswith("match-"), v["name"]
+
+
+def test_gate_whitespace_matches_python():
+    m = re.search(
+        r'^export const PY_WHITESPACE = ("(?:[^"\\]|\\.)*");$',
+        GATE_JS.read_text(encoding="utf-8"),
+        re.M,
+    )
+    assert m
+    expected = "".join(chr(c) for c in range(0x110000) if chr(c).isspace())
+    assert json.loads(m.group(1)) == expected
