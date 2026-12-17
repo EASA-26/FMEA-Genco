@@ -155,3 +155,40 @@ export function makeClock(start = 0) {
     },
   };
 }
+
+// ---- Task 15: in-page server helpers ----
+//   FakeStorage   the Storage API on a Map
+//   gateFetch     a fetchGate stand-in for gate.json
+
+export class FakeStorage {
+  #map = new Map();
+
+  get length() { return this.#map.size; }
+
+  getItem(key) { return this.#map.has(key) ? this.#map.get(key) : null; }
+
+  setItem(key, value) { this.#map.set(String(key), String(value)); }
+
+  removeItem(key) { this.#map.delete(key); }
+
+  clear() { this.#map.clear(); }
+
+  key(i) { return [...this.#map.keys()][i] ?? null; }
+}
+
+/** Returns ({signal}) => Promise<Response>; `.calls` counts its calls. */
+export function gateFetch({ body, status = 200, fail = false, hang = false } = {}) {
+  const fn = ({ signal } = {}) => {
+    fn.calls += 1;
+    if (fail) return Promise.reject(new TypeError('Failed to fetch'));
+    if (hang) {
+      return new Promise((resolve, reject) => {
+        if (signal?.aborted) { reject(signal.reason); return; }
+        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+      });
+    }
+    return Promise.resolve(new Response(typeof body === 'string' ? body : JSON.stringify(body), { status }));
+  };
+  fn.calls = 0;
+  return fn;
+}
