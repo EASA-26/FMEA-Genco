@@ -1498,3 +1498,145 @@ def test_assemble_refuses_engine_inputs_that_do_not_match(tmp_path, monkeypatch,
         asm.assemble(vite, "try", cache, core, meta, True, manifest)
     assert str(exc.value) == message
     assert not (vite / "engine").exists()
+
+
+# --- check_password_hash.py (Task 21) ---------------------------------------
+
+_NOT_SET = "Not published: FMEA_PAGES_PASSWORD_HASH is not set"
+_INVALID = (
+    "Not published: FMEA_PAGES_PASSWORD_HASH is not a valid password hash. "
+    "Copy only the part after ADMIN_PASSWORD_HASH=, starting with scrypt$."
+)
+_DEV_HASH = (
+    "Not published: FMEA_PAGES_PASSWORD_HASH is the development hash. "
+    "Make a new password with tools/hash_password.py."
+)
+_DEV_PASSWORD = (
+    "Not published: FMEA_PAGES_PASSWORD_HASH matches the development password. "
+    "Choose a new password."
+)
+
+
+def _throwaway_hash() -> str:
+    import secrets
+    from backend.auth.passwords import hash_password
+
+    return hash_password(secrets.token_urlsafe(18))
+
+
+def test_dev_password_constant_matches_the_default_hash():
+    from backend.auth.passwords import verify_password
+    from backend.settings import DEFAULT_ADMIN_PASSWORD_HASH
+
+    cph = load_tool("check_password_hash.py")
+    assert verify_password(cph.DEV_PASSWORD, DEFAULT_ADMIN_PASSWORD_HASH) is True
+
+
+@pytest.mark.parametrize("value", [None, "", "   ", "\r\n"])
+def test_missing_or_empty_fails(value):
+    cph = load_tool("check_password_hash.py")
+    assert cph.check(value) == _NOT_SET
+
+
+@pytest.mark.parametrize("kind", ["not-a-hash", "short", "cut"])
+def test_malformed_fails(kind):
+    cph = load_tool("check_password_hash.py")
+    h = _throwaway_hash()
+    value = {"not-a-hash": "not-a-hash", "short": "scrypt$16384$8$1", "cut": h[:-1]}[kind]
+    assert cph.check(value) == _INVALID
+
+
+def test_default_hash_fails():
+    from backend.settings import DEFAULT_ADMIN_PASSWORD_HASH
+
+    cph = load_tool("check_password_hash.py")
+    assert cph.check(DEFAULT_ADMIN_PASSWORD_HASH) == _DEV_HASH
+    assert cph.check(" " + DEFAULT_ADMIN_PASSWORD_HASH + "\n") == _DEV_HASH
+
+
+def test_hash_of_the_dev_password_fails():
+    from backend.auth.passwords import hash_password
+
+    cph = load_tool("check_password_hash.py")
+    assert cph.check(hash_password(cph.DEV_PASSWORD)) == _DEV_PASSWORD
+
+
+def test_random_password_hash_passes():
+    cph = load_tool("check_password_hash.py")
+    assert cph.check(_throwaway_hash()) is None
+
+
+def _prefixed_or_quoted(h: str) -> list[str]:
+    return ["ADMIN_PASSWORD_HASH=" + h, '"' + h + '"', "'" + h + "'"]
+
+
+def test_prefixed_or_quoted_value_is_refused(tmp_path):
+    cph = load_tool("check_password_hash.py")
+    h = _throwaway_hash()
+    for i, v in enumerate(_prefixed_or_quoted(h)):
+        assert cph.check(v) == _INVALID
+        out = tmp_path / f"site{i}" / "gate.json"
+        r = run_tool(
+            "check_password_hash.py", "--gate-out", str(out),
+            env=clean_env(FMEA_PAGES_PASSWORD_HASH=v),
+        )
+        assert r.returncode == 1
+        assert r.stdout == _INVALID + "\n"
+        assert not out.exists()
+
+
+def test_whitespace_around_the_value_is_trimmed(tmp_path):
+    cph = load_tool("check_password_hash.py")
+    h = _throwaway_hash()
+    v = "  " + h + "\r\n"
+    assert cph.check(v) is None
+    out = tmp_path / "site" / "gate.json"
+    r = run_tool(
+        "check_password_hash.py", "--gate-out", str(out),
+        env=clean_env(FMEA_PAGES_PASSWORD_HASH=v),
+    )
+    assert r.returncode == 0
+    assert out.read_text(encoding="utf-8") == json.dumps({"v": 1, "hash": h})
+
+
+def test_non_ascii_value_is_refused():
+    from backend.auth.passwords import is_password_hash
+
+    cph = load_tool("check_password_hash.py")
+    h = _throwaway_hash()
+    parts = h.split("$")
+    parts[1] = "".join(chr(0xFF10 + int(d)) for d in parts[1])
+    v = "$".join(parts)
+    assert is_password_hash(v) is True
+    assert cph.check(v) == _INVALID
+
+
+@pytest.mark.parametrize("field", [1, 2, 3])
+@pytest.mark.parametrize("decorate", [lambda s: "+" + s, lambda s: s[0] + "_" + s[1:] if len(s) > 1 else s + "_"])
+def test_parameter_fields_must_be_plain_ascii_digits(field, decorate):
+    from backend.auth.passwords import is_password_hash
+
+    cph = load_tool("check_password_hash.py")
+    parts = _throwaway_hash().split("$")
+    parts[field] = decorate(parts[field])
+    v = "$".join(parts)
+    if is_password_hash(v):  # Python still accepts it: the tool must refuse it for gate.js
+        assert cph.check(v) == _INVALID
+
+
+def test_the_value_is_never_printed(tmp_path):
+    from backend.settings import DEFAULT_ADMIN_PASSWORD_HASH
+
+    h = _throwaway_hash()
+    cases = [(h, 0), ("ADMIN_PASSWORD_HASH=" + h, 1), (DEFAULT_ADMIN_PASSWORD_HASH, 1)]
+    for i, (v, code) in enumerate(cases):
+        r = run_tool(
+            "check_password_hash.py", "--gate-out", str(tmp_path / f"s{i}" / "gate.json"),
+            env=clean_env(FMEA_PAGES_PASSWORD_HASH=v),
+        )
+        assert r.returncode == code
+        if code == 0:
+            assert r.stdout == "Password hash: OK\n"
+        text = r.stdout + r.stderr
+        for secret in v.split("$")[4:]:
+            assert secret.strip("'\"") not in text
