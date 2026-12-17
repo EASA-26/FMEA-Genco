@@ -192,3 +192,72 @@ export function gateFetch({ body, status = 200, fail = false, hang = false } = {
   fn.calls = 0;
   return fn;
 }
+
+// ---- Task 16: upload helpers ----
+//   fakeFile         a File stand-in: {name, size, bytes}
+//   FakeFileReader   a FileReader stand-in with scripted or test-driven events
+
+export function fakeFile(bytes, name) {
+  return { name, size: bytes.length, bytes };
+}
+
+export class FakeFileReader {
+  static instances = [];
+
+  constructor() {
+    this.listeners = {};
+    this.result = null;
+    this.file = null;
+    this.aborted = false;
+    this.reading = false;
+    FakeFileReader.instances.push(this);
+  }
+
+  addEventListener(type, listener) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+
+  readAsArrayBuffer(file) {
+    this.file = file;
+    this.reading = true;
+  }
+
+  abort() {
+    this.aborted = true;
+    this.reading = false;
+    this.#fire('abort', {});
+  }
+
+  progress(loaded, total) {
+    this.#fire('progress', { loaded, total, lengthComputable: true });
+  }
+
+  load() {
+    this.reading = false;
+    this.result = this.file.bytes.slice().buffer;
+    this.#fire('load', {});
+  }
+
+  error() {
+    this.reading = false;
+    this.#fire('error', {});
+  }
+
+  #fire(type, event) {
+    for (const listener of [...(this.listeners[type] ?? [])]) listener(event);
+  }
+
+  /** A subclass that fires each [loaded, total] and then the outcome ('load', 'error', 'hold') in microtasks. */
+  static scripted({ progress = [], outcome = 'load' } = {}) {
+    return class ScriptedReader extends FakeFileReader {
+      readAsArrayBuffer(file) {
+        super.readAsArrayBuffer(file);
+        queueMicrotask(() => {
+          for (const [loaded, total] of progress) this.progress(loaded, total);
+          if (outcome === 'load') this.load();
+          else if (outcome === 'error') this.error();
+        });
+      }
+    };
+  }
+}

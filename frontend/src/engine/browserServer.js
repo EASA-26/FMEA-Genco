@@ -1,8 +1,9 @@
-// In-page server, part 1: sign-in, shared marker, open tabs and idle check (spec 4.3, 4.4).
+// In-page server: sign-in, shared marker, open tabs, idle check, report routes, upload and PDF cache (spec 4.3, 4.4).
 import { credentialsMatch, lockoutKey } from './gate.js';
-import { createEngineHost } from './engineHost.js';
+import { createEngineHost, EngineStartError } from './engineHost.js';
 import {
   MSG_NOT_SIGNED_IN, MSG_LOGIN_FAILED, MSG_LOGIN_RATE_LIMITED, MSG_NOT_FOUND, MSG_BAD_REQUEST_FORMAT,
+  MSG_INCOMPLETE, MSG_UPLOAD_SUPERSEDED, MSG_PDF_FAILED, MSG_SERVER_ERROR,
 } from './serverMessages.js';
 
 export const IDLE_LIMIT_MS = 3600000;
@@ -22,13 +23,43 @@ const jsonResponse = (obj, status = 200) => new Response(JSON.stringify(obj), {
   status, headers: { 'Content-Type': 'application/json' },
 });
 const emptyResponse = (status) => new Response(null, { status });
+const abortError = () => new DOMException('The operation was aborted.', 'AbortError');
+
+// Rejects with AbortError when the signal aborts before the work answers; the work goes on.
+function withSignal(work, signal) {
+  if (!signal) return work;
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      work.catch(() => {});
+      reject(abortError());
+      return;
+    }
+    const onAbort = () => reject(abortError());
+    signal.addEventListener('abort', onAbort, { once: true });
+    work.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+const ROUTES = new Set([
+  'DELETE /api/workbook',
+  'GET /api/report',
+  'POST /api/report/issues/acceptance',
+  'GET /api/report/pdf',
+  'POST /api/report/email',
+]);
 
 export function createBrowserServer({
   workerUrl, engine, markerKey, WorkerImpl, maxUploadMb, storage, Channel, now, fetchGate,
   FileReaderImpl = globalThis.FileReader,
 }) {
-  void FileReaderImpl; // used by the upload route (a later task)
-  const host = createEngineHost({ workerUrl, engine, WorkerImpl, now, maxUploadMb });
+  let pdfCache = null; // {epoch, pdfVersion, blob, url}
+  function dropPdfCache() {
+    if (pdfCache?.url) URL.revokeObjectURL(pdfCache.url);
+    pdfCache = null;
+  }
+  const host = createEngineHost({
+    workerUrl, engine, WorkerImpl, now, maxUploadMb, onReset: dropPdfCache,
+  });
   const channel = new Channel(markerKey);
   const failures = new Map();
   let lastSent = null;
@@ -162,7 +193,7 @@ export function createBrowserServer({
     return jsonResponse(ME_PAYLOAD);
   }
 
-  async function engineFetch(path, init = {}) {
+  async function dispatch(path, init) {
     const method = (init.method ?? 'GET').toUpperCase();
     const route = String(path).split('?')[0];
     if (route === '/api/auth/me' && method === 'GET') {
@@ -181,11 +212,128 @@ export function createBrowserServer({
       post({ type: 'out' });
       return wasValid ? emptyResponse(204) : jsonResponse({ detail: MSG_NOT_SIGNED_IN }, 401);
     }
-    if (route.startsWith('/api/')) {
-      if (!(await signedIn())) return refuse();
-      touch();
+    const [pathname, query = ''] = String(path).split('?');
+    if (!ROUTES.has(method + ' ' + pathname)) return jsonResponse({ detail: MSG_NOT_FOUND }, 404);
+    if (!(await signedIn())) return refuse();
+    touch();
+    const signal = init.signal;
+    if (pathname === '/api/workbook') return handleDiscard(signal);
+    if (pathname === '/api/report/pdf') {
+      const download = new URLSearchParams(query).get('download');
+      if (download !== '0' && download !== '1') return jsonResponse({ detail: MSG_BAD_REQUEST_FORMAT }, 422);
+      return handlePdf(signal);
     }
-    return jsonResponse({ detail: MSG_NOT_FOUND }, 404); // later tasks replace this line
+    if (pathname === '/api/report/issues/acceptance') return reportCall('accept', { body: init.body ?? '' }, signal);
+    if (pathname === '/api/report/email') return reportCall('email', { body: init.body ?? '' }, signal);
+    return reportCall('report', {}, signal);
+  }
+
+  const engineFetch = (path, init = {}) => withSignal(dispatch(path, init), init.signal);
+
+  async function handleDiscard(signal) {
+    host.clearCrashed();
+    if (host.dirty) {
+      host.reset({ restart: true });
+      return emptyResponse(204);
+    }
+    try {
+      await host.whenReady({ signal });
+    } catch (error) {
+      if (error instanceof EngineStartError) return emptyResponse(503);
+      throw error;
+    }
+    return emptyResponse(204);
+  }
+
+  function wrapReply(reply) {
+    if (reply.json !== undefined) return new Response(reply.json, {
+      status: reply.status, headers: { 'Content-Type': 'application/json' },
+    });
+    if (reply.detail === undefined) return emptyResponse(reply.status);
+    const body = { detail: reply.detail };
+    if (reply.errorCount !== undefined) body.error_count = reply.errorCount;
+    return jsonResponse(body, reply.status);
+  }
+
+  async function callWorker(op, args, signal, extra = {}) {
+    try {
+      return await host.call(op, args, { signal, ...extra });
+    } catch (error) {
+      if (error instanceof EngineStartError) return null;
+      throw error;
+    }
+  }
+
+  async function reportCall(op, args, signal) {
+    if (host.takeCrashed()) return jsonResponse({ detail: MSG_SERVER_ERROR }, 500);
+    const reply = await callWorker(op, args, signal);
+    return reply === null ? emptyResponse(503) : wrapReply(reply);
+  }
+
+  async function handlePdf(signal) {
+    if (host.takeCrashed()) return jsonResponse({ detail: MSG_PDF_FAILED }, 500);
+    const haveVersion = pdfCache && pdfCache.epoch === host.epoch ? pdfCache.pdfVersion : null;
+    const reply = await callWorker('pdf', { haveVersion }, signal);
+    if (reply === null) return emptyResponse(503);
+    if (reply.status !== 200) return wrapReply(reply);
+    const epoch = host.epoch;
+    if (!pdfCache || pdfCache.epoch !== epoch || pdfCache.pdfVersion !== reply.pdfVersion) {
+      if (!reply.pdf) return jsonResponse({ detail: MSG_PDF_FAILED }, 500);
+      dropPdfCache();
+      pdfCache = {
+        epoch, pdfVersion: reply.pdfVersion, blob: new Blob([reply.pdf], { type: 'application/pdf' }), url: null,
+      };
+    }
+    return new Response(pdfCache.blob, { headers: { 'Content-Type': 'application/pdf' } });
+  }
+
+  function readFile(file, signal, onProgress) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReaderImpl();
+      const cleanup = () => signal?.removeEventListener('abort', onAbort);
+      function onAbort() {
+        cleanup();
+        reject(abortError());
+        reader.abort();
+      }
+      reader.addEventListener('progress', (event) => {
+        if (event.total > 0 && event.loaded / event.total < 1) onProgress?.(event.loaded / event.total);
+      });
+      reader.addEventListener('load', () => { cleanup(); resolve(reader.result); });
+      const failed = () => { cleanup(); resolve(null); };
+      reader.addEventListener('error', failed);
+      reader.addEventListener('abort', failed);
+      signal?.addEventListener('abort', onAbort, { once: true });
+      reader.readAsArrayBuffer(file);
+    });
+  }
+
+  async function engineUpload(file, { onProgress, signal } = {}) {
+    if (signal?.aborted) throw abortError();
+    if (!(await signedIn())) return refuse();
+    touch();
+    if (signal?.aborted) throw abortError();
+    if (host.busy) host.reset({ restart: true });
+    host.clearCrashed();
+    const gen = host.beginUpload();
+    const buffer = await readFile(file, signal, onProgress);
+    if (buffer === null) return jsonResponse({ detail: MSG_INCOMPLETE }, 400);
+    onProgress?.(1);
+    if (host.generation !== gen) return jsonResponse({ detail: MSG_UPLOAD_SUPERSEDED }, 409);
+    if (signal?.aborted) throw abortError();
+    let posted = false;
+    const onAbort = () => {
+      if (posted && host.dirty) host.reset({ restart: true });
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      const reply = await callWorker('load', { filename: file.name, data: buffer }, signal, {
+        transfer: [buffer], onPosted: () => { posted = true; },
+      });
+      return reply === null ? emptyResponse(503) : wrapReply(reply);
+    } finally {
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
 
   async function checkIdle() {
@@ -197,8 +345,8 @@ export function createBrowserServer({
 
   return {
     engineFetch,
-    engineUpload: undefined, // later task
-    pdfUrl: () => null, // later task
+    engineUpload,
+    pdfUrl: () => (pdfCache ? (pdfCache.url ??= URL.createObjectURL(pdfCache.blob)) : null),
     discardNow: () => host.discardNow(),
     checkIdle,
     close() {
