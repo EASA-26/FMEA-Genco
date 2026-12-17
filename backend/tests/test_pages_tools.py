@@ -1640,3 +1640,250 @@ def test_the_value_is_never_printed(tmp_path):
         text = r.stdout + r.stderr
         for secret in v.split("$")[4:]:
             assert secret.strip("'\"") not in text
+
+
+# ---------------------------------------------------------------- Task 22: publish to gh-pages
+
+from datetime import date  # noqa: E402
+
+
+def D(n: int) -> date:
+    return date(2026, 1, n)
+
+
+def make_two_builds(tmp_path: Path) -> tuple[Path, Path, dict]:
+    site, m = make_site(tmp_path)
+    a = tmp_path / "build-a"
+    b = tmp_path / "build-b"
+    shutil.copytree(site, a)
+    shutil.copytree(site, b)
+    (a / "assets" / "old-0001.js").write_bytes(b"// SYNTHETIC old\n")
+    (b / "assets" / "new-0002.js").write_bytes(b"// SYNTHETIC new\n")
+    return a, b, m
+
+
+def make_pages(tmp_path: Path) -> Path:
+    pages = make_repo(tmp_path / "pages")
+    forwarder = b"<!-- SYNTHETIC forwarder -->\n"
+    (pages / "index.html").write_bytes(forwarder)
+    (pages / "404.html").write_bytes(forwarder)
+    (pages / ".nojekyll").write_bytes(b"")
+    git(pages, "add", "--", "index.html", "404.html", ".nojekyll")
+    git(pages, "commit", "-q", "-m", "SYNTHETIC forwarder")
+    return pages
+
+
+def retained(pages: Path, sub: str = "try") -> dict:
+    return json.loads((pages / sub / "retention.json").read_bytes())
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_first_publish_writes_the_site_and_an_empty_retention(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    tree = guard.tree_hashes(pages / "try")
+    assert (pages / "try" / "retention.json").read_bytes() == b"{}\n"
+    del tree["retention.json"]
+    assert tree == guard.tree_hashes(a)
+
+
+def test_superseded_files_join_retention_with_date_and_sha256(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b, pages, "try", today=D(12))
+    assert retained(pages) == {
+        "assets/old-0001.js": {"superseded": "2026-01-12", "sha256": _sha(b"// SYNTHETIC old\n")}
+    }
+    assert (pages / "try" / "assets" / "old-0001.js").is_file()
+    assert guard.check_retention((pages / "try" / "retention.json").read_bytes()) == []
+
+
+def test_files_of_the_new_build_leave_the_map(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b, pages, "try", today=D(12))
+    pub.publish(a, pages, "try", today=D(13))
+    assert retained(pages) == {
+        "assets/new-0002.js": {"superseded": "2026-01-13", "sha256": _sha(b"// SYNTHETIC new\n")}
+    }
+
+
+def test_entries_older_than_keep_days_are_deleted(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(1))
+    pub.publish(b, pages, "try", today=D(2))
+    pub.publish(b, pages, "try", today=D(9))
+    assert (pages / "try" / "assets" / "old-0001.js").is_file()
+    assert "assets/old-0001.js" in retained(pages)
+    pub.publish(b, pages, "try", today=D(10))
+    assert not (pages / "try" / "assets" / "old-0001.js").exists()
+    assert retained(pages) == {}
+
+
+def test_a_rejected_file_is_deleted_not_kept(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    (pages / "try" / "notes.txt").write_bytes(b"SYNTHETIC")
+    (pages / "try" / "assets" / "fake.png").write_bytes(b"%" + b"PDF-1.4 SYNTHETIC")
+    pub.publish(b, pages, "try", today=D(12))
+    assert not (pages / "try" / "notes.txt").exists()
+    assert not (pages / "try" / "assets" / "fake.png").exists()
+    assert set(retained(pages)) == {"assets/old-0001.js"}
+
+
+def test_an_older_engine_folder_is_kept_after_a_pin_change(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, m = make_two_builds(tmp_path)
+    old_name = "synthetic_b-1.0-py3-none-any.whl"
+    new_name = "synthetic_b-1.1-py3-none-any.whl"
+    names = sorted([n for n in ENGINE_NAMES if n != old_name] + [new_name])
+    contents = {n: f"SYNTHETIC engine file {n}\n".encode() for n in names}
+    m2 = {
+        "v": 1,
+        "pyodide": "314.0.8",
+        "files": [{"name": n, "source": "synthetic", "sha256": _sha(contents[n])} for n in names],
+    }
+    old_folder = a / "engine" / engine_of(a)
+    lock = (b / "engine" / engine_of(b) / "fmea-lock.json").read_bytes()
+    b2 = tmp_path / "build-b2"
+    shutil.copytree(b, b2)
+    shutil.rmtree(b2 / "engine" / engine_of(b2))
+    new_folder = b2 / "engine" / guard.engine_folder_name(m2, lock)
+    new_folder.mkdir()
+    for n, data in contents.items():
+        (new_folder / n).write_bytes(data)
+    (new_folder / "fmea-lock.json").write_bytes(lock)
+    assert new_folder.name != old_folder.name
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b2, pages, "try", today=D(12))
+    kept = sorted(
+        f"engine/{old_folder.name}/{p.name}" for p in old_folder.iterdir()
+        if guard.RETAINED_ENGINE_NAME.fullmatch(p.name)
+    )
+    assert len(kept) == 7
+    assert old_name in "".join(kept)
+    held = retained(pages)
+    for rel in kept:
+        assert (pages / "try" / rel).is_file()
+        assert held[rel]["superseded"] == "2026-01-12"
+    for i in range(8):
+        rel = f"engine/{old_folder.name}/synthetic-{i}.txt"
+        assert not (pages / "try" / rel).exists()
+        assert rel not in held
+    git(pages, "add", "-A")
+    done = run_tool(
+        "check_data_guard.py", "gh-pages", str(pages), "--index", "--target", "try",
+        "--site", str(b2), "--manifest", str(manifest_file(tmp_path, m2)),
+    )
+    assert done.returncode == 0, done.stdout
+
+
+def test_purge_deletes_at_once(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b, pages, "try", today=D(12))
+    pub.purge(pages, "try", "assets/old-0001.js")
+    assert not (pages / "try" / "assets" / "old-0001.js").exists()
+    assert retained(pages) == {}
+    done = run_tool(
+        "publish_gh_pages.py", "--pages", str(pages), "--target", "try", "--purge", "assets/missing.js"
+    )
+    assert done.returncode == 1
+    assert "Not purged: assets/missing.js is not a published file in the try folder." in done.stdout
+
+
+def test_root_publish_deletes_try(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    assert (pages / "try").is_dir()
+    pub.publish(a, pages, "root", today=D(11))
+    assert not (pages / "try").exists()
+    assert (pages / "index.html").read_bytes() == (a / "index.html").read_bytes()
+    assert (pages / "retention.json").read_bytes() == b"{}\n"
+
+
+def test_try_publish_keeps_the_root_forwarder(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    head = git(pages, "rev-parse", "HEAD").stdout
+    pub.publish(a, pages, "try", today=D(10))
+    forwarder = b"<!-- SYNTHETIC forwarder -->\n"
+    assert (pages / "index.html").read_bytes() == forwarder
+    assert (pages / "404.html").read_bytes() == forwarder
+    assert (pages / ".nojekyll").read_bytes() == b""
+    assert not (pages / "retention.json").exists()
+    assert git(pages, "rev-parse", "HEAD").stdout == head
+    status = git(pages, "status", "--porcelain", "--untracked-files=all").stdout.decode().splitlines()
+    assert status and all(line.startswith("?? try/") for line in status)
+
+
+@pytest.mark.parametrize("target", ["try", "root"])
+def test_published_tree_passes_the_gh_pages_guard(tmp_path, target):
+    pub = load_tool("publish_gh_pages.py")
+    a, b, m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    for build, day in ((a, 10), (b, 12)):
+        pub.publish(build, pages, target, today=D(day))
+        git(pages, "add", "-A")
+        done = run_tool(
+            "check_data_guard.py", "gh-pages", str(pages), "--index", "--target", target,
+            "--site", str(build), "--manifest", str(manifest_file(tmp_path, m)),
+        )
+        assert done.returncode == 0, done.stdout
+        assert done.stdout.splitlines()[-1] == "Data guard: OK (gh-pages)"
+    sub = "" if target == "root" else "try"
+    assert "assets/old-0001.js" in retained(pages, sub)
+
+
+def test_an_unchanged_build_changes_nothing(tmp_path):
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    git(pages, "add", "-A")
+    git(pages, "commit", "-q", "-m", "SYNTHETIC publish")
+    done = run_tool(
+        "publish_gh_pages.py", "--site", str(a), "--pages", str(pages), "--target", "try",
+        "--keep-days", "7", "--today", "2026-01-11",
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert done.stdout.strip() == "Published try: retention.json lists 0 file(s)"
+    assert git(pages, "status", "--porcelain").stdout == b""
+
+
+@pytest.mark.parametrize("which", ["plain", "subfolder", "repo-root"])
+def test_pages_must_be_a_separate_checkout(tmp_path, monkeypatch, capsys, which):
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    if which == "plain":
+        target = tmp_path / "plain"
+        target.mkdir()
+    elif which == "subfolder":
+        target = pages / "sub"
+        target.mkdir()
+    else:
+        target = pages
+        monkeypatch.setattr(pub, "REPO_ROOT", pages)
+    assert pub.main(["--site", str(a), "--pages", str(target), "--target", "try"]) == 2
+    assert capsys.readouterr().out.startswith("Refusing to publish:")
+    assert not (target / "try").exists()
