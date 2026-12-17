@@ -1887,3 +1887,129 @@ def test_pages_must_be_a_separate_checkout(tmp_path, monkeypatch, capsys, which)
     assert pub.main(["--site", str(a), "--pages", str(target), "--target", "try"]) == 2
     assert capsys.readouterr().out.startswith("Refusing to publish:")
     assert not (target / "try").exists()
+
+
+# --------------------------------------------------------------------------- #
+# Parity harness, native side (spec 10.3, 10.6)
+# --------------------------------------------------------------------------- #
+PDF_MAGIC = b"%" + b"PDF-"
+
+
+def _fixtures_module():
+    spec = importlib.util.spec_from_file_location(
+        "pages_tool_pdf_fixtures", REPO_ROOT / "backend" / "tests" / "test_pdf_fixtures.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _render(report) -> bytes:
+    from backend.api.services import ReportServices
+
+    return ReportServices().render_pdf(report)
+
+
+def test_large_workbook_has_three_tabs_of_1500_rows():
+    from backend.api.services import ReportServices
+
+    mlw = load_tool("make_large_workbook.py")
+    report = ReportServices().build_report(mlw.build_large_workbook(), "large.xlsx")
+    assert len(report.analyses) == 3
+    assert all(len(s.analysis.rows) == 1500 for s in report.analyses)
+    assert report.can_export is True
+
+
+def test_native_outputs_writes_every_requested_case(tmp_path):
+    no = load_tool("parity/native_outputs.py")
+    done = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "tools/pages/parity/native_outputs.py"),
+         "--out", str(tmp_path), "--only", "clean,edge"],
+        capture_output=True, timeout=600,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    written = {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()}
+    assert written == {
+        "workbooks/clean.xlsx", "workbooks/edge.xlsx", "native/clean.json", "native/clean.pdf",
+        "native/edge.json", "native/dispatch-edge.json",
+    }
+    assert (tmp_path / "native/clean.pdf").read_bytes().startswith(PDF_MAGIC)
+    d = json.loads((tmp_path / "native/dispatch-edge.json").read_text(encoding="utf-8"))
+    assert [e["step"] for e in d] == list(no.DISPATCH_STEPS)
+    assert [e["status"] for e in d] == [409, 200, 200, 200, 409]
+    assert d[0]["error_count"] == 3
+    assert d[4]["error_count"] == 1
+    assert d[2]["json"] is None
+    assert all(set(e) == {"step", "status", "detail", "error_count", "json"} for e in d)
+
+
+def test_compare_pdfs_equal_for_two_renders_of_one_report():
+    cmp = load_tool("parity/compare.py")
+    report = _fixtures_module().normal_report()
+    assert cmp.compare_pdfs(_render(report), _render(report)) == []
+
+
+def test_compare_pdfs_detects_changed_content():
+    cmp = load_tool("parity/compare.py")
+    report = _fixtures_module().normal_report()
+    other = report.model_copy(update={"station": "SYNTHETIC Changed Station"})
+    assert cmp.compare_pdfs(_render(report), _render(other)) != []
+
+
+def test_normalise_report_drops_ids(synthetic_tool):
+    from backend.api.services import ReportServices
+
+    cmp = load_tool("parity/compare.py")
+    data = synthetic_tool.build_clean_workbook()
+    texts = [ReportServices().build_report(data, "clean.xlsx").model_dump_json() for _ in range(2)]
+    assert texts[0] != texts[1]
+    a, b = (cmp.normalise_report(t) for t in texts)
+    assert a == b
+    assert "report_id" not in a and "generated_at" not in a
+
+
+def test_compare_dispatch_detects_a_status_difference():
+    import copy
+
+    no = load_tool("parity/native_outputs.py")
+    cmp = load_tool("parity/compare.py")
+    native = [
+        {"step": s, "status": 200, "detail": None, "error_count": None, "json": None}
+        for s in no.DISPATCH_STEPS
+    ]
+    other = copy.deepcopy(native)
+    assert cmp.compare_dispatch(native, other) == []
+    next(e for e in other if e["step"] == "undo-one")["status"] = 500
+    lines = cmp.compare_dispatch(native, other)
+    assert len(lines) == 1 and "undo-one" in lines[0]
+
+
+def test_summary_lists_each_figure_next_to_its_ci_budget(tmp_path, monkeypatch):
+    cmp = load_tool("parity/compare.py")
+    (tmp_path / "pyodide").mkdir()
+    (tmp_path / "pyodide" / "metrics.json").write_text(json.dumps({
+        "engine_ready_ms": 1234,
+        "cases": {
+            "sample": {"read_ms": 50, "pdf_ms": 60},
+            "clean": {"read_ms": 7, "pdf_ms": 8},
+            "large": {"read_ms": 900, "pdf_ms": 1900},
+        },
+        "heap_bytes_large": 5,
+    }), encoding="utf-8")
+    target = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(target))
+    table = cmp.summary(tmp_path)
+    lines = table.splitlines()
+    for row in (
+        "| engine_ready_ms | 1234 | 20000 |", "| sample.read_ms | 50 | 3000 |",
+        "| sample.pdf_ms | 60 | 10000 |", "| large.pdf_ms | 1900 | 300000 |",
+        "| clean.read_ms | 7 | — |", "| heap_bytes_large | 5 | 1073741824 |",
+    ):
+        assert row in lines
+    written = target.read_text(encoding="utf-8")
+    assert table in written
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert cmp.summary(tmp_path) == table
+    assert target.read_text(encoding="utf-8") == written
