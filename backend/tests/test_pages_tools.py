@@ -952,3 +952,193 @@ def test_committed_manifest_pins_14_files(fe):
     pyodide = {fe.normalise(e["package"]): e["version"] for e in m["files"] if e["source"] == "pyodide"}
     pypi = {fe.normalise(e["package"]): e["version"] for e in m["files"] if e["source"] == "pypi"}
     assert pyodide == fe.LOCK_WHEELS and pypi == fe.PYPI_WHEELS
+
+
+# ---------------------------------------------------------------- core and assets bundles (Task 11)
+
+
+@pytest.fixture
+def bcb():
+    return load_tool("build_core_bundle.py")
+
+
+def make_bundle_repo(tmp_path: Path) -> Path:
+    repo = make_repo(tmp_path / "repo")
+    listed = git(REPO_ROOT, "ls-files", "-z").stdout.decode("utf-8").split("\0")
+    wanted = [
+        p for p in listed
+        if p and (guard.core_path_allowed(p) or p in guard.ASSET_BINARY or p in guard.ASSET_TEXT)
+    ]
+    for p in wanted:
+        target = repo / p
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(git(REPO_ROOT, "show", "HEAD:" + p).stdout)
+    git(repo, "add", "--", *wanted)
+    git(repo, "commit", "-q", "-m", "bundle sources")
+    return repo
+
+
+def engine_inputs(tmp_path: Path):
+    fe = fetch_tool()
+    cache = tmp_path / "cache"
+    manifest = fe.pin(cache, fake_opener(synthetic_sources(), []))
+    manifest_path = tmp_path / "engine-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    return cache, manifest_path, manifest
+
+
+def run_bundle(bcb, tmp_path: Path, repo: Path, out: Path, manifest_path: Path) -> int:
+    return bcb.main([
+        "--cache", str(tmp_path / "cache"), "--out", str(out),
+        "--repo", str(repo), "--manifest", str(manifest_path),
+    ])
+
+
+def test_bundle_reads_committed_content_only(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    with (repo / "backend/pdf/styles.py").open("a", encoding="utf-8") as handle:
+        handle.write("# UNCOMMITTED\n")
+    (repo / "backend/pdf/notes.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "backend/pdf/__pycache__").mkdir()
+    (repo / "backend/pdf/__pycache__/x.pyc").write_bytes(b"\0")
+    core, _binary, _text = bcb.list_bundle_files(repo)
+    assert "backend/pdf/notes.py" not in core
+    assert "backend/pdf/__pycache__/x.pyc" not in core
+    bundle = json.loads(bcb.build_bundle(repo, core, []))
+    assert "# UNCOMMITTED" not in bundle["files"]["backend/pdf/styles.py"]
+
+
+@pytest.mark.parametrize("path", ["backend/report/data.json", "backend/assets/extra.png", "backend/excel/sub/helper.py"])
+def test_bundle_refuses_an_unlisted_committed_file(bcb, tmp_path, path):
+    repo = make_bundle_repo(tmp_path)
+    (repo / path).parent.mkdir(parents=True, exist_ok=True)
+    (repo / path).write_bytes(b"x = 1\n")
+    git(repo, "add", "--", path)
+    git(repo, "commit", "-q", "-m", "extra")
+    with pytest.raises(bcb.BundleError, match=re.escape(path)):
+        bcb.list_bundle_files(repo)
+
+
+def test_bundle_refuses_a_missing_allowlisted_file(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    git(repo, "rm", "-q", "backend/browser/dispatch.py")
+    git(repo, "commit", "-q", "-m", "drop")
+    with pytest.raises(bcb.BundleError, match=re.escape("backend/browser/dispatch.py")):
+        bcb.list_bundle_files(repo)
+
+
+def test_bundle_never_includes_server_modules(bcb):
+    core, binary, text = bcb.list_bundle_files(REPO_ROOT)
+    for path in core + binary + text:
+        assert path not in ("backend/main.py", "backend/api/upload.py")
+        assert not re.fullmatch(r"backend/api/routes_[^/]*\.py", path)
+        assert not path.startswith(("backend/auth/", "backend/mail/", "backend/tests/"))
+    assert set(guard.CORE_FILES) <= set(core)
+
+
+def test_fonts_and_logo_only_in_the_assets_json(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    cache, manifest_path, _manifest = engine_inputs(tmp_path)
+    out = tmp_path / "out"
+    assert run_bundle(bcb, tmp_path, repo, out, manifest_path) == 0
+    core = json.loads(next(out.glob("fmea-core-*.json")).read_bytes())
+    assets = json.loads(next(out.glob("fmea-assets-*.json")).read_bytes())
+    assert core["binary"] == {}
+    assert not any(key.startswith("backend/assets/") for key in core["files"])
+    assert set(assets["binary"]) == set(guard.ASSET_BINARY)
+    assert set(assets["files"]) == set(guard.ASSET_TEXT)
+    regular = "backend/assets/fonts/LiberationSans-Regular.ttf"
+    blob = git(repo, "show", "HEAD:" + regular).stdout
+    assert base64.b64decode(assets["binary"][regular]) == blob
+
+
+def test_json_names_start_with_their_own_sha256(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    cache, manifest_path, _manifest = engine_inputs(tmp_path)
+    out = tmp_path / "out"
+    assert run_bundle(bcb, tmp_path, repo, out, manifest_path) == 0
+    names = sorted(p.name for p in out.iterdir())
+    assert len(names) == 4
+    assert "fmea-lock.json" in names and "engine-paths.json" in names
+    core = next(n for n in names if n.startswith("fmea-core-"))
+    assets = next(n for n in names if n.startswith("fmea-assets-"))
+    assert guard.named_hash_ok(core, (out / core).read_bytes())
+    assert guard.named_hash_ok(assets, (out / assets).read_bytes())
+    paths = json.loads((out / "engine-paths.json").read_bytes())
+    assert paths["core"] == "engine/" + core
+    assert paths["assets"] == "engine/" + assets
+    assert paths["packages"] == bcb.PACKAGES
+
+
+def test_fmea_lock_holds_ten_packages_with_pyodide_fields(bcb, tmp_path):
+    _cache, _path, manifest = engine_inputs(tmp_path)
+    lock = synthetic_lock()
+    out = bcb.build_fmea_lock(lock, manifest)
+    parsed = json.loads(out)
+    assert out == guard.canonical_json(parsed)
+    assert parsed["info"] == lock["info"]
+    assert len(parsed["packages"]) == 10
+    assert "micropip" not in parsed["packages"]
+    pyodide_keys = set(next(iter(lock["packages"].values())))
+    by_package = {e["package"]: e for e in manifest["files"] if e["source"] == "pypi"}
+    for key, entry in parsed["packages"].items():
+        assert set(entry) == pyodide_keys
+    for key, (imports, depends) in bcb.PYPI_LOCK.items():
+        entry = parsed["packages"][key]
+        assert entry["imports"] == imports and entry["depends"] == depends
+        assert entry["sha256"] == by_package[key]["sha256"]
+        assert entry["file_name"] == by_package[key]["name"]
+    broken = synthetic_lock()
+    broken["packages"]["pillow"]["shared_library"] = False
+    with pytest.raises(bcb.BundleError, match="pillow"):
+        bcb.build_fmea_lock(broken, manifest)
+
+
+def test_fmea_lock_is_closed_under_depends(bcb, tmp_path):
+    _cache, _path, manifest = engine_inputs(tmp_path)
+    bcb.build_fmea_lock(synthetic_lock(), manifest)
+    lock = synthetic_lock()
+    lock["packages"]["pydantic"]["depends"] = lock["packages"]["pydantic"]["depends"] + ["packaging"]
+    with pytest.raises(bcb.BundleError, match="pydantic"):
+        bcb.build_fmea_lock(lock, manifest)
+
+
+def test_engine_folder_name_comes_from_manifest_and_lock(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    cache, manifest_path, manifest = engine_inputs(tmp_path)
+    out = tmp_path / "out"
+    assert run_bundle(bcb, tmp_path, repo, out, manifest_path) == 0
+    paths = json.loads((out / "engine-paths.json").read_bytes())
+    lock_bytes = (out / "fmea-lock.json").read_bytes()
+    assert paths["py"] == "engine/" + guard.engine_folder_name(manifest, lock_bytes) + "/"
+    changed = json.loads(json.dumps(manifest))
+    changed["files"][0]["sha256"] = "0" * 64
+    assert guard.engine_folder_name(changed, lock_bytes) != guard.engine_folder_name(manifest, lock_bytes)
+    changed_path = tmp_path / "changed.json"
+    changed_path.write_text(json.dumps(changed), encoding="utf-8")
+    out2 = tmp_path / "out2"
+    assert run_bundle(bcb, tmp_path, repo, out2, changed_path) == 0
+    assert json.loads((out2 / "engine-paths.json").read_bytes())["py"] != paths["py"]
+
+
+def test_same_commit_gives_the_same_bytes(bcb, tmp_path):
+    repo = make_bundle_repo(tmp_path)
+    cache, manifest_path, _manifest = engine_inputs(tmp_path)
+    one, two = tmp_path / "one", tmp_path / "two"
+    assert run_bundle(bcb, tmp_path, repo, one, manifest_path) == 0
+    assert run_bundle(bcb, tmp_path, repo, two, manifest_path) == 0
+    names = sorted(p.name for p in one.iterdir())
+    assert names == sorted(p.name for p in two.iterdir()) and len(names) == 4
+    for name in names:
+        assert (one / name).read_bytes() == (two / name).read_bytes()
+
+
+def test_bundle_out_inside_the_work_tree_is_refused(bcb, tmp_path, capsys):
+    repo = make_bundle_repo(tmp_path)
+    with pytest.raises(SystemExit) as info:
+        bcb.main([
+            "--cache", str(tmp_path / "no-cache"), "--out", str(repo / "out"),
+            "--repo", str(repo), "--manifest", str(tmp_path / "no-manifest.json"),
+        ])
+    assert info.value.code == 2
+    assert f"Refusing to write inside the work tree: {repo / 'out'} is not ignored by git" in capsys.readouterr().err
