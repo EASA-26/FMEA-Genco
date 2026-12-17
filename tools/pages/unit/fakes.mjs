@@ -83,3 +83,75 @@ export function fakeLoadPyodide(fake) {
 export function fakePdfBytes() {
   return new TextEncoder().encode('%' + 'PDF-1.7\n% SYNTHETIC\n%%EOF\n');
 }
+
+// ---- Task 14: engine host helpers ----
+//   FakeWorker   a WorkerImpl stand-in that records what the host posts
+//   autoEngine   a WorkerImpl class that answers loaded -> init -> ready and each call
+//   makeClock    a manual clock
+
+export class FakeWorker {
+  static instances = [];
+
+  constructor(url, options) {
+    this.url = url;
+    this.options = options;
+    this.posted = [];
+    this.terminated = false;
+    this.listeners = { message: [], error: [] };
+    FakeWorker.instances.push(this);
+  }
+
+  postMessage(message, transfer = []) {
+    this.posted.push({ message, transfer });
+  }
+
+  addEventListener(type, listener) {
+    (this.listeners[type] ??= []).push(listener);
+  }
+
+  terminate() {
+    this.terminated = true;
+  }
+
+  /** Delivers a worker message to the host (a terminated fake still delivers it). */
+  emit(data) {
+    for (const listener of [...this.listeners.message]) listener({ data });
+  }
+
+  /** Delivers a worker error event to the host. */
+  fail(error) {
+    for (const listener of [...this.listeners.error]) listener({ error, message: String(error) });
+  }
+}
+
+/** A WorkerImpl class: loaded, then init -> ready, and each call answered by handler(op, args). */
+export function autoEngine(handler) {
+  return class AutoEngine extends FakeWorker {
+    constructor(url, options) {
+      super(url, options);
+      queueMicrotask(() => this.emit({ type: 'loaded' }));
+    }
+
+    postMessage(message, transfer = []) {
+      super.postMessage(message, transfer);
+      if (message.type === 'init') {
+        queueMicrotask(() => this.emit({ type: 'ready' }));
+      } else if (message.type === 'call') {
+        (async () => {
+          const reply = await handler(message.op, message.args);
+          this.emit({ type: 'reply', id: message.id, ...reply });
+        })();
+      }
+    }
+  };
+}
+
+export function makeClock(start = 0) {
+  let t = start;
+  return {
+    now: () => t,
+    advance(ms) {
+      t += ms;
+    },
+  };
+}
