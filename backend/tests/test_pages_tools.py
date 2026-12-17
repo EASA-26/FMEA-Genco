@@ -1263,3 +1263,61 @@ def test_index_html_has_no_google_fonts():
 def test_main_imports_fonts_before_login_css():
     lines = (REPO_ROOT / "frontend/src/main.jsx").read_text(encoding="utf-8").splitlines()
     assert lines.index("import './styles/fonts.css';") < lines.index("import './styles/login-blueprint.css';")
+
+
+# ---- Task 19: default-build guard ------------------------------------------
+
+DEFAULT_BUILD_STRINGS = (
+    "pyodide", "fmea-lock", "fmea-core", "fmea-assets", "engine.worker",
+    "gate.json", "fmea-genco.signin", "scrypt", "__FMEA_ENGINE__",
+)
+
+
+@pytest.fixture
+def dist_copy(tmp_path):
+    return shutil.copytree(REPO_ROOT / "frontend" / "dist", tmp_path / "dist")
+
+
+def test_committed_default_build_passes(tmp_path):
+    cdb = load_tool("check_default_build.py")
+    assert cdb.FORBIDDEN_STRINGS == DEFAULT_BUILD_STRINGS
+    assert cdb.check_default_build(REPO_ROOT / "frontend" / "dist") == []
+    run = subprocess.run([sys.executable, "-I", str(REPO_ROOT / "tools/pages/check_default_build.py")],
+                         cwd=REPO_ROOT, capture_output=True, text=True)
+    assert run.returncode == 0 and run.stdout.splitlines()[-1] == "Default build: OK"
+    assert cdb.main(["--dist", str(tmp_path / "missing")]) == 2
+
+
+@pytest.mark.parametrize("s", DEFAULT_BUILD_STRINGS)
+def test_a_planted_string_fails(dist_copy, s):
+    cdb = load_tool("check_default_build.py")
+    js = sorted((dist_copy / "assets").glob("*.js"))[0]
+    with js.open("a", encoding="utf-8") as fh:
+        fh.write("\n// " + s.upper() + "\n")
+    assert cdb.check_default_build(dist_copy) == [f"assets/{js.name}: holds browser-edition code ({s})"]
+
+
+def test_a_csp_meta_fails(dist_copy, capsys):
+    cdb = load_tool("check_default_build.py")
+    index = dist_copy / "index.html"
+    html = index.read_text(encoding="utf-8")
+    meta = '<meta http-equiv="Content-Security-Policy" content="default-src \'self\'">'
+    index.write_text(html.replace("<head>", "<head>" + meta, 1), encoding="utf-8")
+    assert cdb.check_default_build(dist_copy) == ["index.html: has a Content-Security-Policy meta tag"]
+    assert cdb.main(["--dist", str(dist_copy)]) == 1
+    last = capsys.readouterr().out.splitlines()[-1]
+    assert last == "Default build: 1 problem(s). The default build must not hold browser-edition code."
+
+
+@pytest.mark.parametrize("rel", ["assets/a.map", "robots.txt"])
+def test_an_unlisted_file_fails(dist_copy, rel):
+    cdb = load_tool("check_default_build.py")
+    (dist_copy / rel).write_bytes(b"SYNTHETIC")
+    assert cdb.check_default_build(dist_copy) == [f"{rel}: not allowed in the default build"]
+
+
+def test_default_vite_config_is_unchanged():
+    a = git(REPO_ROOT, "rev-parse", "fcebf11:frontend/vite.config.js").stdout
+    b = git(REPO_ROOT, "rev-parse", "HEAD:frontend/vite.config.js").stdout
+    assert a == b
+    assert git(REPO_ROOT, "diff", "--quiet", "fcebf11", "--", "frontend/vite.config.js", check=False).returncode == 0
