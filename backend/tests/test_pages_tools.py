@@ -1321,3 +1321,180 @@ def test_default_vite_config_is_unchanged():
     b = git(REPO_ROOT, "rev-parse", "HEAD:frontend/vite.config.js").stdout
     assert a == b
     assert git(REPO_ROOT, "diff", "--quiet", "fcebf11", "--", "frontend/vite.config.js", check=False).returncode == 0
+
+
+# --- Task 20: assemble_site.py ---------------------------------------------------------------
+import os  # noqa: E402
+
+
+def clean_env(**extra: str) -> dict[str, str]:
+    env = {
+        k: v for k, v in os.environ.items()
+        if k not in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY", "FMEA_PAGES_PASSWORD_HASH")
+    }
+    env.update(extra)
+    return env
+
+
+def run_tool(relpath: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(REPO_ROOT / "tools" / "pages" / relpath), *args],
+        capture_output=True, text=True, encoding="utf-8", env=env or clean_env(), cwd=REPO_ROOT,
+    )
+
+
+def make_assembly_inputs(tmp_path: Path) -> tuple[Path, Path, Path, dict]:
+    site, manifest = make_site(tmp_path)
+    vite, cache, core = tmp_path / "asm-vite", tmp_path / "asm-cache", tmp_path / "asm-core"
+    vite.mkdir()
+    shutil.copy2(site / "index.html", vite / "index.html")
+    if (site / "favicon.svg").exists():
+        shutil.copy2(site / "favicon.svg", vite / "favicon.svg")
+    shutil.copytree(site / "assets", vite / "assets")
+    (cache / "files").mkdir(parents=True)
+    core.mkdir()
+    folder = next(p for p in (site / "engine").iterdir() if p.is_dir())
+    for f in folder.iterdir():
+        if f.name == "fmea-lock.json":
+            shutil.copy2(f, core / f.name)
+        else:
+            shutil.copy2(f, cache / "files" / f.name)
+    named = {}
+    for stem in ("core", "assets"):
+        src = next((site / "engine").glob(f"fmea-{stem}-*.json"))
+        shutil.copy2(src, core / src.name)
+        named[stem] = f"engine/{src.name}"
+    paths = {"py": f"engine/{folder.name}/", "core": named["core"], "assets": named["assets"], "packages": []}
+    (core / "engine-paths.json").write_bytes(guard.canonical_json(paths))
+    (tmp_path / "asm-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    return vite, cache, core, manifest
+
+
+def _asm_cli(tmp_path, vite, cache, core, *extra, env=None, target="try", gate=True):
+    meta = tmp_path / "asm-meta"
+    args = ["--target", target, "--site", str(vite), "--cache", str(cache), "--core", str(core),
+            "--meta", str(meta), "--manifest", str(tmp_path / "asm-manifest.json"), *extra]
+    if gate:
+        args.insert(2, "--gate-test")
+    return run_tool("assemble_site.py", *args, env=env), meta
+
+
+def _ci_off(monkeypatch):
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+
+
+def test_assemble_root_completes_the_site_and_the_guard_passes(tmp_path, monkeypatch, capsys):
+    _ci_off(monkeypatch)
+    asm = load_tool("assemble_site.py")
+    vite, cache, core, manifest = make_assembly_inputs(tmp_path)
+    meta = tmp_path / "asm-meta"
+    meta.mkdir()
+    asm.assemble(vite, "root", cache, core, meta, True, manifest)
+    assert (vite / "404.html").read_bytes() == (vite / "index.html").read_bytes()
+    folder = next(p for p in (vite / "engine").iterdir() if p.is_dir())
+    assert sorted(p.name for p in folder.iterdir()) == sorted([e["name"] for e in manifest["files"]] + ["fmea-lock.json"])
+    assert guard.check_site(vite, manifest, meta / "site-files.sha256") == []
+    assert "::add-mask::" not in capsys.readouterr().out
+
+
+def test_assemble_try_writes_no_404(tmp_path, monkeypatch):
+    _ci_off(monkeypatch)
+    asm = load_tool("assemble_site.py")
+    vite, cache, core, manifest = make_assembly_inputs(tmp_path)
+    (vite / "404.html").write_bytes(b"stale")
+    meta = tmp_path / "asm-meta"
+    meta.mkdir()
+    asm.assemble(vite, "try", cache, core, meta, True, manifest)
+    assert not (vite / "404.html").exists()
+    assert guard.check_site(vite, manifest) == []
+
+
+@pytest.mark.parametrize("target", ["root", "try"])
+def test_nojekyll_is_empty_for_both_targets(tmp_path, monkeypatch, target):
+    _ci_off(monkeypatch)
+    asm = load_tool("assemble_site.py")
+    vite, cache, core, manifest = make_assembly_inputs(tmp_path)
+    meta = tmp_path / "asm-meta"
+    meta.mkdir()
+    asm.assemble(vite, target, cache, core, meta, True, manifest)
+    assert (vite / ".nojekyll").read_bytes() == b""
+
+
+def test_gate_test_password_goes_only_to_meta(tmp_path):
+    from backend.auth.passwords import verify_password
+
+    vite, cache, core, _ = make_assembly_inputs(tmp_path)
+    r, meta = _asm_cli(tmp_path, vite, cache, core, env=clean_env())
+    assert r.returncode == 0, r.stdout + r.stderr
+    pw = (meta / "gate-test-password.txt").read_text(encoding="utf-8")
+    assert len(pw) == 24 and "\n" not in pw
+    assert pw not in r.stdout + r.stderr
+    for f in vite.rglob("*"):
+        if f.is_file():
+            assert pw.encode() not in f.read_bytes()
+    gate = json.loads((vite / "gate.json").read_text(encoding="utf-8"))
+    assert set(gate) == {"v", "hash"} and gate["v"] == 1 and isinstance(gate["hash"], str)
+    assert verify_password(pw, gate["hash"]) is True
+
+
+@pytest.mark.parametrize("in_ci", [True, False])
+def test_add_mask_only_in_github_actions(tmp_path, in_ci):
+    vite, cache, core, _ = make_assembly_inputs(tmp_path)
+    env = clean_env(GITHUB_ACTIONS="true", GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md")) if in_ci else clean_env()
+    r, meta = _asm_cli(tmp_path, vite, cache, core, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    pw = (meta / "gate-test-password.txt").read_text(encoding="utf-8")
+    if in_ci:
+        assert r.stdout.count("::add-mask::") == 1
+        assert ("::add-mask::" + pw) in r.stdout.splitlines()
+    else:
+        assert "::add-mask::" not in r.stdout
+        assert pw not in r.stdout + r.stderr
+
+
+def test_assemble_refuses_a_missing_vite_build(tmp_path):
+    vite, cache, core, _ = make_assembly_inputs(tmp_path)
+    (vite / "index.html").unlink()
+    r, meta = _asm_cli(tmp_path, vite, cache, core, env=clean_env())
+    assert r.returncode == 1
+    assert "Not assembled: index.html is missing. Run the Pages build first." in r.stdout
+    assert not (vite / "engine").exists()
+    assert not (meta / "site-files.sha256").exists()
+
+
+def test_site_files_list_matches_the_tree(tmp_path, monkeypatch):
+    _ci_off(monkeypatch)
+    asm = load_tool("assemble_site.py")
+    vite, cache, core, manifest = make_assembly_inputs(tmp_path)
+    meta = tmp_path / "asm-meta"
+    meta.mkdir()
+    asm.assemble(vite, "root", cache, core, meta, True, manifest)
+    listed = guard.read_hash_list(meta / "site-files.sha256")
+    assert listed == guard.tree_hashes(vite)
+    assert {".nojekyll", "404.html", "gate.json"} <= set(listed)
+
+
+@pytest.mark.parametrize("case", ["cache", "paths"])
+def test_assemble_refuses_engine_inputs_that_do_not_match(tmp_path, monkeypatch, case):
+    _ci_off(monkeypatch)
+    asm = load_tool("assemble_site.py")
+    vite, cache, core, manifest = make_assembly_inputs(tmp_path)
+    meta = tmp_path / "asm-meta"
+    meta.mkdir()
+    if case == "cache":
+        f = cache / "files" / "python_stdlib.zip"
+        data = bytearray(f.read_bytes())
+        data[0] ^= 1
+        f.write_bytes(bytes(data))
+        message = "Not assembled: python_stdlib.zip in the engine cache does not match engine-manifest.json."
+    else:
+        p = core / "engine-paths.json"
+        paths = json.loads(p.read_text(encoding="utf-8"))
+        paths["py"] = "engine/py-314.0.8-000000000000/"
+        p.write_bytes(guard.canonical_json(paths))
+        message = "Not assembled: engine-paths.json does not match the core folder."
+    with pytest.raises(asm.AssembleError) as exc:
+        asm.assemble(vite, "try", cache, core, meta, True, manifest)
+    assert str(exc.value) == message
+    assert not (vite / "engine").exists()
