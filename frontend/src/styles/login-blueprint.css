@@ -5,7 +5,7 @@
    blue, and amber for the drawing's failure marks (crack, Detail A circle, leader and
    callout ring, crack origin, stamp, the GENERATE flash; decorative, aria-hidden).
    Type: Barlow Condensed for the app name and "Sign in"; JetBrains Mono for the rest
-   (loaded in index.html, with system fallbacks).
+   (self-hosted, styles/fonts.css, with system fallbacks).
    Desktop (1024px and up) fits one window at 100% zoom: the padding and gaps follow
    the window height (as FM.ai) and the drawing takes whatever height is left.
    Loaded after the theme and views.css, so equal-specificity rules here win.

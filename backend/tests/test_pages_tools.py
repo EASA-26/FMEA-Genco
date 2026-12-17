@@ -1211,3 +1211,55 @@ def test_gate_whitespace_matches_python():
     assert m
     expected = "".join(chr(c) for c in range(0x110000) if chr(c).isspace())
     assert json.loads(m.group(1)) == expected
+
+
+FONTS_CSS = REPO_ROOT / "frontend/src/styles/fonts.css"
+FONTS_DIR = REPO_ROOT / "frontend/src/assets/fonts"
+
+
+def test_fonts_css_has_googles_27_blocks():
+    from collections import Counter
+
+    css = FONTS_CSS.read_text(encoding="utf-8")
+    blocks = re.findall(r"@font-face\s*\{([^}]*)\}", css)
+    assert len(blocks) == 27
+    pairs = Counter(
+        (re.search(r"font-family:\s*'([^']+)'", b)[1], re.search(r"font-weight:\s*(\d+)", b)[1])
+        for b in blocks
+    )
+    assert pairs == {
+        ("Barlow Condensed", "700"): 3,
+        **{("JetBrains Mono", w): 6 for w in ("400", "500", "600", "700")},
+    }
+    assert all("font-display: swap;" in b and "unicode-range:" in b for b in blocks)
+
+
+def test_font_files_are_local_and_complete():
+    css = FONTS_CSS.read_text(encoding="utf-8")
+    urls = re.findall(r"url\('([^']+)'\)", css)
+    assert len(urls) == 27
+    for url in urls:
+        assert url.startswith("../assets/fonts/")
+        assert (FONTS_DIR / url[len("../assets/fonts/"):]).is_file()
+    woffs = sorted(p.name for p in FONTS_DIR.glob("*.woff2"))
+    assert sorted({u.rsplit("/", 1)[1] for u in urls}) == woffs
+    assert len(woffs) == 9
+    assert sum(n.startswith("barlow-condensed-700-") for n in woffs) == 3
+    assert sum(n.startswith("jetbrains-mono-") for n in woffs) == 6
+    for n in woffs:
+        assert (FONTS_DIR / n).read_bytes().startswith(b"wOF2")
+    others = sorted(p.name for p in FONTS_DIR.iterdir() if p.suffix != ".woff2")
+    assert others == ["OFL-BarlowCondensed.txt", "OFL-JetBrainsMono.txt"]
+    for n in others:
+        assert "SIL OPEN FONT LICENSE" in (FONTS_DIR / n).read_text(encoding="utf-8", errors="replace")
+
+
+def test_index_html_has_no_google_fonts():
+    html = (REPO_ROOT / "frontend/index.html").read_text(encoding="utf-8")
+    for needle in ("fonts.googleapis.com", "fonts.gstatic.com", "preconnect"):
+        assert needle not in html
+
+
+def test_main_imports_fonts_before_login_css():
+    lines = (REPO_ROOT / "frontend/src/main.jsx").read_text(encoding="utf-8").splitlines()
+    assert lines.index("import './styles/fonts.css';") < lines.index("import './styles/login-blueprint.css';")
