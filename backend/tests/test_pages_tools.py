@@ -2566,6 +2566,10 @@ def test_verify_pytest_shows_progress_and_the_slowest_tests():
     assert "\n    env:\n      PYTHONUNBUFFERED: '1'\n" in verify
     runs = [line.strip() for line in verify.split("\n") if " -m pytest" in line]
     assert runs == [
-        ".venv-server/Scripts/python.exe -m pytest -q --durations=25",
-        ".venv-browser/Scripts/python.exe -m pytest -q --durations=25",
+        ".venv-server/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600",
+        ".venv-browser/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600",
     ]
+    # A stuck test prints its stack at 10 minutes; a stuck step ends itself at 2 hours.
+    for name in ("Tests on the server pins", "Tests on the browser's library versions"):
+        step = verify.split("      - name: " + name + "\n", 1)[1].split("\n      - name: ", 1)[0]
+        assert "\n        timeout-minutes: 120\n" in "\n" + step + "\n"

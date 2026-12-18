@@ -40,16 +40,18 @@ jobs:
         run: |
           python tools/pages/check_data_guard.py git --range ${{ github.event.before }}..${{ github.sha }}
       - name: Tests on the server pins
+        timeout-minutes: 120
         run: |
           python -m venv .venv-server
           .venv-server/Scripts/python.exe -m pip install -r requirements-dev.txt
-          .venv-server/Scripts/python.exe -m pytest -q --durations=25
+          .venv-server/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600
       - name: Tests on the browser's library versions
+        timeout-minutes: 120
         run: |
           python -m venv .venv-browser
           .venv-browser/Scripts/python.exe -m pip install -r requirements-dev.txt
           .venv-browser/Scripts/python.exe -m pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0
-          .venv-browser/Scripts/python.exe -m pytest -q --durations=25
+          .venv-browser/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600
       - name: Use .venv-server for the tools
         # Every later python is .venv-server's: the native parity outputs come from it (spec 7.1 step 11).
         run: |

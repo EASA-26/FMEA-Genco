@@ -949,12 +949,13 @@ the suite has only ever run there. Steps, in order:
    checked.
 3. Python 3.14.6 (`render.yaml:18-19`). Make a **clean** virtual environment `.venv-server` (no
    globally installed packages, such as lxml), `pip install -r requirements-dev.txt`, and run
-   `python -m pytest -q --durations=25`. All tests must pass. With `PYTHONUNBUFFERED: '1'` in the
-   `verify` job's `env`, the live log shows progress and the 25 slowest tests (Task 30 ruling,
-   2026-12-19).
+   `python -m pytest -q --durations=25 -o faulthandler_timeout=600`. All tests must pass. With `PYTHONUNBUFFERED: '1'` in the
+   `verify` job's `env`, the live log shows progress and the 25 slowest tests. A test over 10
+   minutes prints its stack, and each test step stops at 2 hours (`timeout-minutes: 120`) (Task 30
+   ruling, 2026-12-19).
 4. Make a second clean environment, `.venv-browser`: `requirements-dev.txt`, then
    `pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0`. Run
-   `python -m pytest -q --durations=25` again: the whole suite on the browser's library versions.
+   `python -m pytest -q --durations=25 -o faulthandler_timeout=600` again: the whole suite on the browser's library versions.
 5. Node 24. `npm ci` in `frontend/` and in `tools/pages/e2e/`. In `tools/pages/e2e/`:
    `npx playwright install firefox` (Playwright's own Firefox build; Google Chrome and Microsoft
    Edge are preinstalled on `windows-latest`). Then `node --test "tools/pages/unit/*.test.mjs"`
