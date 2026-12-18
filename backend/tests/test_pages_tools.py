@@ -2266,3 +2266,213 @@ def test_every_writing_tool_refuses_an_unignored_path_in_the_work_tree(tmp_path,
     assert "Refusing to write inside the work tree: " in done.stderr
     assert "is not ignored by git" in done.stderr
     assert not out.exists()
+
+
+# ---------------------------------------------------------------- Task 28: .github/workflows/pages.yml
+
+from collections.abc import Iterable  # noqa: E402
+
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "pages.yml"
+TEMP = "${{ runner.temp }}"
+BASE_EXPR = "${{ github.ref_name == 'main' && '/FMEA-Genco/' || '/FMEA-Genco/try/' }}"
+TARGET_EXPR = "${{ github.ref_name == 'main' && 'root' || 'try' }}"
+
+# Placeholders, as in spec 7.1: <temp> = TEMP, <B> = the base, <T> = the target (root|try).
+E2E_ENV = (
+    "FMEA_PAGES_BASE: <B>",
+    "FMEA_TEST_PASSWORD_FILE: <temp>/gate-test-password.txt",
+    "FMEA_E2E_OUTPUT: <temp>/e2e-results",
+    "FMEA_E2E_LOG_DIR: <temp>/e2e-logs",
+    "FMEA_PYTHON: ${{ github.workspace }}/.venv-server/Scripts/python.exe",
+    "MSYS2_ENV_CONV_EXCL: FMEA_PAGES_BASE",
+)
+
+VERIFY_ORDER = (
+    "fetch-depth: 0",
+    "python tools/pages/check_data_guard.py git --range ${{ github.event.before }}..${{ github.sha }}",
+    "python -m venv .venv-server",
+    ".venv-server/Scripts/python.exe -m pip install -r requirements-dev.txt",
+    ".venv-server/Scripts/python.exe -m pytest -q",
+    "python -m venv .venv-browser",
+    ".venv-browser/Scripts/python.exe -m pip install -r requirements-dev.txt",
+    ".venv-browser/Scripts/python.exe -m pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0",
+    ".venv-browser/Scripts/python.exe -m pytest -q",
+    r'echo "${{ github.workspace }}\.venv-server\Scripts" >> "$GITHUB_PATH"',
+    "npm ci",
+    "npm ci",
+    "npx playwright install firefox",
+    'node --test "tools/pages/unit/*.test.mjs"',
+    'python tools/pages/fetch_engine.py --cache "<temp>/engine-cache"',
+    'python tools/pages/build_core_bundle.py --cache "<temp>/engine-cache" --out "<temp>/core"',
+    "npx vite build --config vite.pages.config.js --mode pages",
+    'python tools/pages/assemble_site.py --target <T> --gate-test --cache "<temp>/engine-cache"'
+    ' --core "<temp>/core" --meta "<temp>"',
+    "python tools/pages/check_default_build.py",
+    'python tools/pages/parity/native_outputs.py --out "<temp>/parity"',
+    "node tools/pages/parity/run_parity.mjs --site frontend/dist-pages"
+    ' --engine-paths "<temp>/core/engine-paths.json" --out "<temp>/parity"',
+    'python tools/pages/parity/compare.py all --out "<temp>/parity"',
+    "npx playwright test",
+    'python tools/pages/check_data_guard.py site frontend/dist-pages --files "<temp>/site-files.sha256"',
+    "actions/upload-artifact@",
+)
+
+PUBLISH_ORDER = (
+    "persist-credentials: false",
+    "actions/download-artifact@",
+    'python tools/pages/check_password_hash.py --gate-out "<temp>/site/gate.json"',
+    "ref: gh-pages",
+    'python tools/pages/publish_gh_pages.py --site "<temp>/site" --pages pages --target <T> --keep-days 7',
+    "git -C pages add -A",
+    'python tools/pages/check_data_guard.py gh-pages pages --index --target <T> --site "<temp>/site"',
+    "git diff --cached --quiet",
+    "git push origin gh-pages",
+    "curl -fsI",
+)
+
+
+def expand(s: str) -> str:
+    return s.replace("<temp>", TEMP).replace("<B>", BASE_EXPR).replace("<T>", TARGET_EXPR)
+
+
+def workflow_text() -> str:
+    text = WORKFLOW.read_text(encoding="utf-8").replace("\r\n", "\n")
+    assert "\t" not in text
+    return text
+
+
+def job_text(name: str) -> str:
+    lines = workflow_text().split("\n")
+    start = lines.index(f"  {name}:")
+    end = next(
+        (i for i in range(start + 1, len(lines)) if re.match(r"^  \S", lines[i])), len(lines)
+    )
+    return "\n".join(lines[start:end])
+
+
+def steps_of(job: str) -> list[str]:
+    steps: list[list[str]] = []
+    for line in job_text(job).split("\n"):
+        if line.startswith("      - name: "):
+            steps.append([line])
+        elif steps:
+            steps[-1].append(line)
+    return ["\n".join(step) for step in steps]
+
+
+def _first_missing(text: str, markers: Iterable[str]) -> str | None:
+    start = 0
+    for marker in markers:
+        found = text.find(expand(marker), start)
+        if found < 0:
+            return marker
+        start = found + len(expand(marker))
+    return None
+
+
+def in_order(text: str, markers: Iterable[str]) -> bool:
+    return _first_missing(text, markers) is None
+
+
+def test_workflow_triggers_only_main_and_feature_push():
+    text = workflow_text()
+    assert text.count("\non:") == 1
+    assert "\non:\n  push:\n    branches:\n      - main\n      - feature/browser-edition\n\n" in text
+    for trigger in ("pull_request", "workflow_dispatch", "schedule:", "workflow_run", "repository_dispatch"):
+        assert trigger not in text, trigger
+
+
+def test_workflow_actions_are_github_owned_and_pinned_by_sha():
+    uses = re.findall(r"uses: (\S+)", workflow_text())
+    assert len(uses) == 8, uses
+    pinned = re.compile(
+        r"^actions/(checkout|setup-python|setup-node|upload-artifact|download-artifact)@[0-9a-f]{40}$"
+    )
+    for ref in uses:
+        assert pinned.match(ref), ref
+
+
+def test_workflow_concurrency_group():
+    text = workflow_text()
+    assert text.count("concurrency:") == 1
+    assert "\nconcurrency:\n  group: fmea-pages\n  cancel-in-progress: false\n" in text
+
+
+def test_only_publish_has_write_permission():
+    text, verify, publish = workflow_text(), job_text("verify"), job_text("publish")
+    assert "    permissions:\n      contents: read\n" in verify
+    assert "    permissions:\n      contents: write\n" in publish
+    assert text.count(": write") == 1
+    assert "vars." not in verify
+    assert "secrets." not in text
+
+
+def test_verify_steps_run_in_spec_order():
+    verify = job_text("verify")
+    for item in ("runs-on: windows-latest", "shell: bash", "python-version: '3.14.6'", "node-version: '24'"):
+        assert item in verify, item
+    assert in_order(verify, VERIFY_ORDER), _first_missing(verify, VERIFY_ORDER)
+    build = [s for s in steps_of("verify") if "npx vite build --config vite.pages.config.js --mode pages" in s]
+    assert len(build) == 1
+    assert expand("FMEA_PAGES_BASE: <B>") in build[0]
+    assert "MSYS2_ENV_CONV_EXCL: FMEA_PAGES_BASE" in build[0]
+
+
+def test_publish_checks_hash_and_guard_before_push():
+    text, publish = workflow_text(), job_text("publish")
+    assert "runs-on: ubuntu-latest" in publish
+    assert "needs: verify" in publish
+    assert in_order(publish, PUBLISH_ORDER), _first_missing(publish, PUBLISH_ORDER)
+    assert text.count("vars.FMEA_PAGES_PASSWORD_HASH") == 1
+    holders = [s for s in steps_of("publish") if "vars.FMEA_PAGES_PASSWORD_HASH" in s]
+    assert len(holders) == 1
+    assert "check_password_hash.py" in holders[0]
+
+
+def test_workflow_uploads_only_the_site():
+    text, verify, publish = workflow_text(), steps_of("verify"), steps_of("publish")
+    uploads = [s for s in verify + publish if "actions/upload-artifact@" in s]
+    assert len(uploads) == 1
+    for item in ("name: site", "path: frontend/dist-pages/", "retention-days: 1", "include-hidden-files: true"):
+        assert item in uploads[0], item
+    downloads = [s for s in verify + publish if "actions/download-artifact@" in s]
+    assert len(downloads) == 1
+    assert downloads[0] in publish
+    assert "name: site" in downloads[0]
+    assert expand("path: <temp>/site") in downloads[0]
+    for item in ("test-results", "playwright-report", "actions/cache"):
+        assert item not in text, item
+
+
+def test_only_the_gh_pages_checkout_keeps_credentials():
+    verify, publish = steps_of("verify"), steps_of("publish")
+    checkouts = [s for s in verify + publish if "actions/checkout@" in s]
+    assert len(checkouts) == 3
+    pages = [s for s in checkouts if "ref: gh-pages" in s]
+    assert len(pages) == 1
+    assert pages[0] in publish
+    assert "path: pages" in pages[0]
+    assert "persist-credentials" not in pages[0]
+    others = [s for s in checkouts if "ref: gh-pages" not in s]
+    assert len(others) == 2
+    for step in others:
+        assert "persist-credentials: false" in step
+
+
+def test_e2e_step_sets_the_ci_environment():
+    e2e = [s for s in steps_of("verify") if "npx playwright test" in s]
+    assert len(e2e) == 1
+    assert "working-directory: tools/pages/e2e" in e2e[0]
+    for line in E2E_ENV:
+        assert expand(line) in e2e[0], line
+
+
+def test_publish_post_check_only_warns():
+    steps = steps_of("publish")
+    pushes = [i for i, s in enumerate(steps) if "git push origin gh-pages" in s]
+    assert pushes == [len(steps) - 2]
+    last = steps[-1]
+    for item in ("continue-on-error: true", "curl -fsI", "GITHUB_STEP_SUMMARY", "::warning::"):
+        assert item in last, item
+    for item in ("git push", "git revert", "git reset"):
+        assert item not in last, item
