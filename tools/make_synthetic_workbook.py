@@ -35,10 +35,12 @@ from __future__ import annotations
 import argparse
 import io
 import sys
+import xml.etree.ElementTree as ElementTree
+from contextlib import contextmanager
 from datetime import date, timedelta
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import LXML, Workbook
 from openpyxl.worksheet.worksheet import Worksheet
 
 NBSP = "\xa0"
@@ -99,9 +101,32 @@ def _write_rows(ws: Worksheet, first_row: int, rows: list[list], first_col: int 
                 ws.cell(row=r, column=c, value=value)
 
 
+@contextmanager
+def _cr_as_character_reference():
+    """Save a CR in cell text as ``&#13;`` with or without lxml, so it reads back as a CR.
+
+    With lxml, openpyxl writes a CR in text as ``&#13;``. Without lxml (as in CI's clean
+    venv), openpyxl 3.1.5 writes each sheet through et_xmlfile: ElementTree's text escaping
+    keeps the CR raw, and the sheet goes to a temp file opened in text mode, which on
+    Windows writes every LF as CR LF. A cell's CR LF is then saved as CR CR LF, which an
+    XML parser reads back as two line breaks. So, only while a workbook is saved, the
+    stdlib escaping also writes a CR as ``&#13;``, as lxml does.
+    """
+    if LXML:
+        yield
+        return
+    escape = ElementTree._escape_cdata
+    ElementTree._escape_cdata = lambda text: escape(text).replace("\r", "&#13;")
+    try:
+        yield
+    finally:
+        ElementTree._escape_cdata = escape
+
+
 def to_bytes(wb: Workbook) -> bytes:
     buffer = io.BytesIO()
-    wb.save(buffer)
+    with _cr_as_character_reference():
+        wb.save(buffer)
     return buffer.getvalue()
 
 

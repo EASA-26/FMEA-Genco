@@ -2520,3 +2520,52 @@ def test_heap_is_only_reported_without_the_gate(tmp_path):
 
 def test_workflow_parity_uses_the_heap_gate():
     assert expand('python tools/pages/parity/compare.py all --out "<temp>/parity" --heap-gate') in job_text("verify")
+
+
+# ---------------------------------------------------------------- Task 30: CI fix 1
+
+# Runs in a fresh interpreter with lxml blocked before openpyxl is imported, as in CI's
+# clean venv (no lxml): openpyxl then writes every sheet through et_xmlfile.
+_EDGE_WITHOUT_LXML = r"""
+import importlib.util, io, json, sys, zipfile
+sys.modules["lxml"] = None
+root = sys.argv[1]
+sys.path.insert(0, root)
+import openpyxl
+spec = importlib.util.spec_from_file_location("no_lxml_synthetic", root + "/tools/make_synthetic_workbook.py")
+synthetic = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(synthetic)
+data = synthetic.build_edge_case_workbook()
+package = zipfile.ZipFile(io.BytesIO(data))
+from backend.report.builder import build_report
+print(json.dumps({
+    "lxml": openpyxl.LXML,
+    "doubled_cr": [n for n in package.namelist() if n.startswith("xl/") and b"\r\r\n" in package.read(n)],
+    "cell": openpyxl.load_workbook(io.BytesIO(data))["UOIR"]["F7"].value,
+    "corrective_action": build_report(data, "SYNTHETIC_edge.xlsx").failure_details[2].corrective_action,
+}))
+"""
+
+
+def test_edge_workbook_keeps_its_cr_lf_cell_without_lxml():
+    done = subprocess.run(
+        [sys.executable, "-I", "-c", _EDGE_WITHOUT_LXML, str(REPO_ROOT)],
+        cwd=REPO_ROOT, capture_output=True, text=True, timeout=300,
+    )
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert json.loads(done.stdout.strip().splitlines()[-1]) == {
+        "lxml": False,
+        "doubled_cr": [],
+        "cell": "Replace actuator diaphragm.\r\nRecalibrate positioner.",
+        "corrective_action": "Replace actuator diaphragm.\nRecalibrate positioner.",
+    }
+
+
+def test_verify_pytest_shows_progress_and_the_slowest_tests():
+    verify = job_text("verify")
+    assert "\n    env:\n      PYTHONUNBUFFERED: '1'\n" in verify
+    runs = [line.strip() for line in verify.split("\n") if " -m pytest" in line]
+    assert runs == [
+        ".venv-server/Scripts/python.exe -m pytest -q --durations=25",
+        ".venv-browser/Scripts/python.exe -m pytest -q --durations=25",
+    ]
