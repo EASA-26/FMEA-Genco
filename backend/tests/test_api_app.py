@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import subprocess
 import sys
 import types
@@ -203,16 +204,95 @@ def _asgi_get(app, path: str) -> tuple[int, bytes]:
     }
     messages = []
 
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+    async def call_app():
+        # As the ASGI spec asks: receive() gives the (empty) request body once, then waits until
+        # the client "disconnects", here once the app has sent its final response body message.
+        # An app may wait for that disconnect while it sends the response in another task, as
+        # newer starlette's FileResponse does; a receive() that never waits makes it spin forever.
+        request_delivered = False
+        response_sent = asyncio.Event()
 
-    async def send(message):
-        messages.append(message)
+        async def receive():
+            nonlocal request_delivered
+            if not request_delivered:
+                request_delivered = True
+                return {"type": "http.request", "body": b"", "more_body": False}
+            await response_sent.wait()
+            return {"type": "http.disconnect"}
 
-    asyncio.run(app(scope, receive, send))
+        async def send(message):
+            messages.append(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_sent.set()
+
+        await app(scope, receive, send)
+
+    asyncio.run(call_app())
     status = next(m["status"] for m in messages if m["type"] == "http.response.start")
     body = b"".join(m.get("body", b"") for m in messages if m["type"] == "http.response.body")
     return status, body
+
+
+# A pure-ASGI app that does what starlette 1.11's FileResponse does when the scope's ASGI
+# spec_version is below 2.4 (_asgi_get's scope has none, so "2.0"): it sends the response in a
+# task and, in the calling task, calls receive() until "http.disconnect", then lets the sender
+# finish. It prints what _asgi_get returned, the body already sent when the disconnect came,
+# and the scope's "asgi" entry.
+_DISCONNECT_LISTENER_CHILD = """
+import asyncio
+import json
+
+from backend.tests.test_api_app import _asgi_get
+
+seen = {"sent": b""}
+
+
+async def app(scope, receive, send):
+    seen["asgi"] = scope["asgi"]
+
+    async def send_response():
+        await send({"type": "http.response.start", "status": 200, "headers": [(b"content-type", b"text/plain")]})
+        await asyncio.sleep(0)
+        await send({"type": "http.response.body", "body": b"SYNTHETIC-", "more_body": True})
+        seen["sent"] += b"SYNTHETIC-"
+        await asyncio.sleep(0)
+        await send({"type": "http.response.body", "body": b"BODY"})  # final: no more_body
+        seen["sent"] += b"BODY"
+
+    sender = asyncio.create_task(send_response())
+    while (await receive())["type"] != "http.disconnect":
+        pass
+    seen["at_disconnect"] = seen["sent"].decode()
+    await sender
+
+
+status, body = _asgi_get(app, "/SYNTHETIC-file.txt")
+print(json.dumps({"status": status, "body": body.decode(), "at_disconnect": seen["at_disconnect"], "asgi": seen["asgi"]}))
+"""
+
+
+def test_asgi_get_lets_an_app_that_waits_for_disconnect_finish():
+    """After the request body, _asgi_get's receive() waits until the whole response is sent and
+    then reports "http.disconnect", as the ASGI spec asks. Run in a subprocess: a receive() that
+    never waits makes such an app spin without yielding, which cannot be interrupted in-process."""
+    try:
+        result = subprocess.run(
+            [sys.executable, "-c", _DISCONNECT_LISTENER_CHILD],
+            cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=60,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail(
+            "_asgi_get hung for 60 s: an app that waits for http.disconnect (as starlette 1.11 "
+            "FileResponse does) never finished, so its receive() does not wait for the response to be sent.",
+            pytrace=False,
+        )
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.strip().splitlines()[-1]) == {
+        "status": 200,
+        "body": "SYNTHETIC-BODY",
+        "at_disconnect": "SYNTHETIC-BODY",
+        "asgi": {"version": "3.0"},
+    }
 
 
 @pytest.mark.parametrize("path", TRAVERSAL_PATHS)
