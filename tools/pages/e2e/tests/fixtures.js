@@ -26,8 +26,8 @@ export function password() {
 
 export async function signIn(page) {
   if (page.url() === 'about:blank') await page.goto('./');
-  await page.getByLabel('Username').fill('admin');
-  await page.getByLabel('Password').fill(password());
+  await page.getByLabel('Username', { exact: true }).fill('admin');
+  await page.getByLabel('Password', { exact: true }).fill(password());
   await page.getByRole('button', { name: 'Sign in' }).click();
   await page.getByText('Browse files').first().waitFor({ timeout: 180000 });
 }

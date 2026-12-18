@@ -80,7 +80,11 @@ def make_server(root: Path, base: str, port: int, log: Path, faults: Path | None
             pass
 
         def _record(self, status: int) -> None:
-            line = json.dumps({"method": self.command, "path": self.path, "status": status})
+            line = json.dumps({
+                "method": getattr(self, "command", None) or "",
+                "path": getattr(self, "path", "") or "",
+                "status": status,
+            })
             with lock:
                 log_file.write(line + "\n")
                 log_file.flush()
@@ -95,12 +99,26 @@ def make_server(root: Path, base: str, port: int, log: Path, faults: Path | None
             if self.command != "HEAD":
                 self.wfile.write(body)
 
+        def send_error(self, code, message=None, explain=None):
+            # Errors raised by the base class (400, 414, 431, ...) are logged as well.
+            self._record(code)
+            self.close_connection = True
+            super().send_error(code, message, explain)
+
+        def __getattr__(self, name):
+            # Every method name (fetch() allows any token) goes through _serve.
+            if name.startswith("do_"):
+                return self._serve
+            raise AttributeError(name)
+
         def _not_found(self) -> None:
             self._send(404, b"", {"Cache-Control": "no-store"})
 
         def _serve(self) -> None:
             if self.command not in ("GET", "HEAD"):
-                self._send(405, b"", {"Allow": "GET, HEAD"})
+                # The body, if any, is not read: close so it is never parsed as a request.
+                self.close_connection = True
+                self._send(405, b"", {"Allow": "GET, HEAD", "Connection": "close"})
                 return
             path = unquote(urlsplit(self.path).path)
             if not path.startswith(base):
@@ -131,8 +149,6 @@ def make_server(root: Path, base: str, port: int, log: Path, faults: Path | None
                     mid = len(data) // 2
                     data = data[:mid] + bytes([data[mid] ^ 0xFF]) + data[mid + 1:]
             self._send(200, data, headers)
-
-        do_GET = do_HEAD = do_POST = do_PUT = do_DELETE = do_PATCH = do_OPTIONS = _serve
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True

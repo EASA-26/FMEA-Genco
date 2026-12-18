@@ -2197,6 +2197,25 @@ def test_serve_site_logs_every_request(tmp_path):
                        "--log", str(site / "log.jsonl")]) == 2
 
 
+def test_serve_site_custom_methods_give_405_and_a_log_line(tmp_path):
+    server, log, _ = make_site_server(tmp_path, {"a.txt": b"x"})
+    with run_server(server) as port:
+        for method in ("FOO", "PROPFIND", "TRACE"):
+            assert fetch(port, method, BASE + "a.txt")[0] == 405, method
+        # a 405 to a POST with a body must not leave the body to be read as the next request
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("POST", BASE + "a.txt", body=b"GET /FMEA-Genco/try/a.txt HTTP/1.1\r\n\r\n" * 3)
+        resp = conn.getresponse()
+        resp.read()
+        assert resp.status == 405
+        conn.close()
+        assert fetch(port, "GET", BASE + "a.txt")[0] == 200
+    lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert [(x["method"], x["status"]) for x in lines] == [
+        ("FOO", 405), ("PROPFIND", 405), ("TRACE", 405), ("POST", 405), ("GET", 200),
+    ]
+
+
 def test_logging_proxy_refuses_and_logs_connect_and_get(tmp_path):
     proxy = load_tool("e2e/logging_proxy.py")
     log = tmp_path / "proxy.jsonl"
