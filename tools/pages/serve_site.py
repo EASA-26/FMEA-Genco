@@ -4,8 +4,8 @@
 
 Serves GET and HEAD under --base only. The faults file is read on every request: a line
 ``<name>`` makes any path ending in ``/<name>`` answer 404 (no-store); a line
-``corrupt <name>`` serves that file with one byte changed (status 200, no-store).
-One JSON line per request goes to --log; bodies and headers are never logged.
+``corrupt <name>`` serves that file with the byte at CORRUPT_OFFSET changed (status 200,
+no-store). One JSON line per request goes to --log; bodies and headers are never logged.
 """
 
 from __future__ import annotations
@@ -35,6 +35,12 @@ MIME = {
     ".woff2": "font/woff2",
     ".txt": "text/plain; charset=utf-8",
 }
+
+# The byte a ``corrupt <name>`` line XORs with 0xff. In a zip or wheel, offset 10 is the low
+# byte of the first local file header's last-modified time, which unpacking never reads, so
+# only a fingerprint check of the whole file can notice the change. A file of 10 bytes or
+# fewer has no such byte and is served unchanged.
+CORRUPT_OFFSET = 10
 
 
 def _load_guard():
@@ -145,9 +151,9 @@ def make_server(root: Path, base: str, port: int, log: Path, faults: Path | None
             }
             if any(path.endswith("/" + name) for name in corrupt):
                 headers["Cache-Control"] = "no-store"
-                if data:
-                    mid = len(data) // 2
-                    data = data[:mid] + bytes([data[mid] ^ 0xFF]) + data[mid + 1:]
+                if len(data) > CORRUPT_OFFSET:
+                    at = CORRUPT_OFFSET
+                    data = data[:at] + bytes([data[at] ^ 0xFF]) + data[at + 1:]
             self._send(200, data, headers)
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)

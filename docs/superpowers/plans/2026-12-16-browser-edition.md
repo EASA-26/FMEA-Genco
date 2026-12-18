@@ -3299,6 +3299,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     (others 405); outside the base 404; a folder serves its `index.html`; the faults file is
     re-read on every request, a line matches when the path ends with `/` + line → 404 with
     `Cache-Control: no-store`; log one JSON line per request `{"method", "path", "status"}`.
+    A line `corrupt <name>` serves that file with 200 and `no-store`, the byte at offset 10 XORed with `0xff` (Ruling W1; Ruling T27-b (2026-12-18): the corrupt fault changes offset 10).
   - `logging_proxy.make_proxy(port: int, log: Path) -> ThreadingHTTPServer`; CLI
     `python tools/pages/e2e/logging_proxy.py --port 8766 --log FILE`; every request (CONNECT
     or absolute URI) answered 403 and logged `{"method", "host"}`.

@@ -1652,8 +1652,10 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   header (like Pages), and logs every request into `<temp>`. Paths listed in its
   `--faults <file>` answer 404 with `Cache-Control: no-store`, so a browser never keeps the
   injected 404 (test 8).
-  A faults line `corrupt <name>` instead serves that file with status 200, the byte at offset
-  `len // 2` XORed with `0xff`, its usual MIME type and `Cache-Control: no-store` (test 12).
+  A faults line `corrupt <name>` instead serves that file with status 200, the byte at offset 10
+  XORed with `0xff` (in a wheel, part of its first file's modification time, which unpacking
+  never reads; a file of 10 bytes or fewer is served unchanged), its usual MIME type and
+  `Cache-Control: no-store` (test 12).
 - Each browser is launched with a proxy: `server` is `tools/pages/e2e/logging_proxy.py`, which
   refuses and logs every request, and `bypass` is `'127.0.0.1,localhost'`. Firefox also gets the
   preference `network.proxy.allow_hijacking_localhost: false`, so its loopback requests never go

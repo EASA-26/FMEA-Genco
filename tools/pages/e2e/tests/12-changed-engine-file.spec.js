@@ -29,10 +29,14 @@ function reportlabWheel() {
 }
 
 test('12 a changed engine file stops the engine', async ({ page }) => {
+  // The waits below add up to more than the 600 s test limit of the config.
+  test.setTimeout(900000);
+
   const siteOffset = size(siteLog);
   const name = reportlabWheel();
 
-  // The wheel is served with 200 and one byte changed (no-store): only its fingerprint differs.
+  // The wheel is served with 200 (no-store) and one byte changed: a byte of its first file's
+  // modification time, which unpacking never reads. Only its fingerprint differs.
   setFaults(['corrupt ' + name]);
   await page.goto('./');
 
@@ -46,7 +50,8 @@ test('12 a changed engine file stops the engine', async ({ page }) => {
   await expect(heading).toBeVisible({ timeout: 180000 });
   await expect(notReady).toContainText('The workspace could not be prepared');
 
-  // The changed wheel was served, so only the fingerprint check can have stopped it.
+  // The changed wheel was served, and the changed byte is its first file's modification time,
+  // which unpacking never reads, so only the fingerprint check can have stopped it.
   const served = linesSince(siteLog, siteOffset)
     .filter((l) => l.method === 'GET' && l.path.endsWith('/' + name) && l.status === 200);
   expect(served.length, 'GET of the changed wheel answered 200').toBeGreaterThan(0);

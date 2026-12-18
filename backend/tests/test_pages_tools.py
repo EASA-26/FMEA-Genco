@@ -2162,7 +2162,10 @@ def test_serve_site_faults_answer_404_no_store_and_clear(tmp_path):
 
 def test_serve_site_corrupt_fault_changes_one_byte(tmp_path):
     data = bytes(range(256)) * 4
-    server, log, faults = make_site_server(tmp_path, {"a.whl": data}, "corrupt a.whl\n")
+    small = bytes(range(10))
+    server, log, faults = make_site_server(
+        tmp_path, {"a.whl": data, "s.whl": small}, "corrupt a.whl\ncorrupt s.whl\n"
+    )
     with run_server(server) as port:
         status, headers, body = fetch(port, "GET", BASE + "a.whl")
         assert status == 200
@@ -2170,7 +2173,10 @@ def test_serve_site_corrupt_fault_changes_one_byte(tmp_path):
         assert headers["cache-control"] == "no-store"
         assert len(body) == len(data)
         diff = [i for i in range(len(data)) if body[i] != data[i]]
-        assert diff == [512] and body[512] == data[512] ^ 0xFF
+        assert diff == [10] and body[10] == data[10] ^ 0xFF
+        # A file of 10 bytes or fewer has no byte at offset 10: served unchanged, still no-store.
+        status, headers, body = fetch(port, "GET", BASE + "s.whl")
+        assert status == 200 and body == small and headers["cache-control"] == "no-store"
         faults.write_text("", encoding="utf-8")
         status, headers, body = fetch(port, "GET", BASE + "a.whl")
         assert status == 200 and body == data and headers["cache-control"] == "max-age=600"

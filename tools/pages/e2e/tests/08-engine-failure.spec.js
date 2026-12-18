@@ -1,12 +1,15 @@
 import { test, expect, password, setFaults, uploadWorkbook } from './fixtures.js';
 
 const UNAVAILABLE = 'The FMEA service is not available right now. Please try again in a moment.';
-// Pyodide only logs a warning when its WebAssembly file does not load, so each start fails by
-// the engine start timeout (180000 ms, spec section 8). After Try again that timeout begins
-// before the wait below does, so the wait gets 60 s more.
+// Pyodide only logs a warning when its WebAssembly file does not load, so each start fails only
+// by the engine start timeout (180000 ms, spec section 8). That timer begins before the wait
+// for it does (at page load, or at Try again), so each wait gets 60 s more.
 const RETRY_LIMIT = 180000 + 60000;
 
 test('08 engine failure shows Not ready until the files load', async ({ page }) => {
+  // The waits below add up to more than the 600 s test limit of the config.
+  test.setTimeout(900000);
+
   // The engine's WebAssembly file answers 404 (no-store), so the engine cannot start.
   setFaults(['pyodide.asm.wasm']);
   await page.goto('./');
@@ -18,7 +21,7 @@ test('08 engine failure shows Not ready until the files load', async ({ page }) 
 
   const heading = page.getByRole('heading', { name: 'Workspace not ready', exact: true });
   const notReady = page.getByRole('alert').filter({ hasText: 'Not ready' });
-  await expect(heading).toBeVisible({ timeout: 180000 });
+  await expect(heading).toBeVisible({ timeout: RETRY_LIMIT });
   await expect(notReady).toContainText('The workspace could not be prepared');
   await expect(notReady).toContainText(UNAVAILABLE);
 
