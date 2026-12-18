@@ -82,8 +82,8 @@ PDF never leave the PC and are never stored.
   no wording changes.
 - **Conditional work.** 13d is T03, plus T04 Step 5 (install) and T34 Step 10 (refresh), which
   run only when T03 was done. 13e is T29. Each starts
-  with its own "Ask the user" step. With 13e memory only, the heap gates and the manual budgets never gate: every timing is recorded and
-  reported only (T30 reports the CI figures, T32 the manual ones).
+  with its own "Ask the user" step. With 13e memory only (user, 2026-12-18), the 1 GiB heap limit gates publishing (T29) and the manual budgets never gate:
+  every timing is recorded and reported only (T30 reports the CI figures, T32 the manual ones).
 - **Server builds (D12).** `frontend/vite.config.js` stays unchanged (the same blob as at
   `fcebf11`, checked by T19). Browser-edition code
   sits only behind `import.meta.env.MODE === 'pages'` or in files reached by a dynamic import from
@@ -3873,8 +3873,7 @@ User decision 13e (2026-12-18): memory only — see Ruling in Step 7.
   (`{"engine_ready_ms": n, "cases": {...}, "heap_bytes_large": n}`); T28 `expand`, `job_text`;
   T01 `REPO_ROOT`, `load_tool`.
 - Produces: `compare.py all --heap-gate`: exits 1 with `Heap budget missed: <n> bytes > 1 GiB`
-  when `heap_bytes_large > HEAP_LIMIT_BYTES`. The manual budget gate is applied by T32 and T34
-  ("if T29 was done").
+  when `heap_bytes_large > HEAP_LIMIT_BYTES`. 13e memory only: the manual budgets of spec 10.6 never gate; T32 reports them and T34 does not wait on them.
 - Produces: `heap_gate(metrics: dict) -> str | None` in `tools/pages/parity/compare.py`.
 
 - [ ] **Step 1: Ask the user** — "Item 13e: should the performance budgets become gates? If yes:
@@ -3936,7 +3935,7 @@ User decision 13e (2026-12-18): memory only — see Ruling in Step 7.
   The Step 3 command: `3 passed`. Then `python -m pytest backend/tests -q`: all pass.
 
 - [ ] **Step 6: Commit:** `tools/pages/parity/compare.py .github/workflows/pages.yml backend/tests/test_pages_tools.py`
-  — `ci(pages): heap budget gates publishing (item 13e)`.
+  — `ci(pages): heap budget gates publishing (item 13e: memory only)`.
 
 - [ ] **Step 7: Ruling (item 13e: memory only).** The commit "(item 13e: memory only)" records
   that the heap gate is on and the manual budgets never gate (spec 10.5, 11.3, 11.4). Tell the
@@ -4150,7 +4149,7 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
     10. press F12, open Network and reload: the list shows the engine files (under `engine/`)
     loading in this browser. Every address in it starts with https://easa-26.github.io/ (or
     with blob: and then that address), and every method is GET.
-  - Please time these with a stopwatch (the limits are the proposed budgets):
+  - Please time these with a stopwatch (the limits are the budgets; they are reported to you and do not block anything):
     - first visit, empty cache: close every Incognito (Chrome) or InPrivate (Edge) window, then
       open a new one, open the link and sign in at once. Time from pressing Enter until the Upload area is ready.
       The limit is 60 s;
@@ -4181,7 +4180,7 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
     itself: report which figure missed and by how much.
   - Report each figure next to its limit, in a table per browser. The user
     decides whether to go on (spec 11.3).
-  - Either way, if Edge start-up is much slower than Chrome, mention Edge's enhanced security
+  - If Edge start-up is much slower than Chrome, mention Edge's enhanced security
     mode (spec 9.6).
 - [ ] **Step 5: Record the outcome in chat:** accepted, or not, per browser, with the figures. No
   file is written and nothing is committed in this task.

@@ -1944,14 +1944,14 @@ Once the user is satisfied:
 2. **First-visit download (about 12.4 MB compressed) and start-up on the company network.**
    - Risk: Edge's enhanced security mode turns off the JIT for unfamiliar sites, and WebAssembly
      can then be far slower or fail.
-   - Mitigation: the engine starts during sign-in; the proposed budgets in 10.6 (item 13e); a
+   - Mitigation: the engine starts during sign-in; the budgets in 10.6 (item 13e: memory only; timings reported only); a
      README note telling users to check that mode (9.6). A per-site exception is a
      browser setting, outside this design.
 3. **Large or unusual workbooks: time and memory; a single-threaded worker.**
    - Risk: a long PDF build delays an Accept/Undo started meanwhile (the server ran these in
      parallel).
    - Mitigation: Cancel, Remove and new uploads replace a worker that holds a workbook (4.2); the
-     crash path (section 8); the large-workbook parity run and the proposed heap budget (10.6);
+     crash path (section 8); the large-workbook parity run and the heap budget (gates publishing) (10.6);
      an idle tab releases its engine after 60 minutes (9.2).
 4. **Library version drift.**
    - Risk: the browser runs pydantic 2.12.5 and Pillow 12.2.0; the server pins 2.13.4 and 12.3.0.

@@ -2514,6 +2514,7 @@ def test_heap_is_only_reported_without_the_gate(tmp_path):
     for result in (run_compare(tmp_path / "a", 2 * 1024 ** 3, gate=False),
                    run_compare(tmp_path / "b", 512 * 1024 ** 2, gate=True)):
         assert "Heap budget missed" not in result.stdout
+        assert "| heap_bytes_large | " in result.stdout
         assert "unrecognized arguments" not in result.stderr
 
 

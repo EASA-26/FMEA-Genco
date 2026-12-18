@@ -1,10 +1,10 @@
 """Parity comparison (spec 10.3, 10.6). Stdlib plus PyMuPDF (test-only).
 
-  python tools/pages/parity/compare.py all --out DIR
+  python tools/pages/parity/compare.py all --out DIR [--heap-gate]
   python tools/pages/parity/compare.py pdf A B
 
 Reads only; writes nothing but the job summary (``GITHUB_STEP_SUMMARY``). Exit 0 on
-success (last line ``Parity: OK``), 1 otherwise. Heap and timings are recorded, never gated.
+success (last line ``Parity: OK``), 1 otherwise. Timings are recorded, never gated; with --heap-gate a large-workbook heap over 1 GiB (or no heap figure) is a problem.
 """
 
 from __future__ import annotations
