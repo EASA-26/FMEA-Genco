@@ -2013,3 +2013,40 @@ def test_summary_lists_each_figure_next_to_its_ci_budget(tmp_path, monkeypatch):
     monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
     assert cmp.summary(tmp_path) == table
     assert target.read_text(encoding="utf-8") == written
+
+
+def test_run_parity_refuses_an_unignored_out(tmp_path):
+    repo = make_repo(tmp_path)
+    done = subprocess.run(
+        ["node", str(REPO_ROOT / "tools/pages/parity/run_parity.mjs"),
+         "--site", "x", "--engine-paths", "y", "--out", str(repo / "out")],
+        cwd=repo, capture_output=True, text=True, timeout=60,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "Refusing to write inside the work tree: " in done.stderr
+    assert "is not ignored by git" in done.stderr
+    assert not (repo / "out").exists()
+
+
+INTEGRITY_LINE = 'integrity: pyodide/integrity.json must be {"core_name_mismatch_failed": true}'
+
+
+@pytest.mark.parametrize("text, ok", [
+    ('{"core_name_mismatch_failed": true}', True),
+    ('{"core_name_mismatch_failed": false}', False),
+    ('{"core_name_mismatch_failed": true, "wheel_tamper_failed": true}', False),
+    ('{}', False),
+    ('[true]', False),
+    ('not json', False),
+])
+def test_compare_all_integrity_is_exactly_the_core_name_check(tmp_path, text, ok):
+    cmp = load_tool("parity/compare.py")
+    (tmp_path / "pyodide").mkdir()
+    (tmp_path / "pyodide" / "integrity.json").write_text(text, encoding="utf-8")
+    lines = [x for x in cmp.compare_all(tmp_path) if x.startswith("integrity")]
+    assert lines == ([] if ok else [INTEGRITY_LINE])
+
+
+def test_compare_all_reports_a_missing_integrity_file(tmp_path):
+    cmp = load_tool("parity/compare.py")
+    assert "missing: pyodide/integrity.json" in cmp.compare_all(tmp_path)

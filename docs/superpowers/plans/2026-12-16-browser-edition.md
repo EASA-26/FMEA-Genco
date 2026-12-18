@@ -2998,7 +2998,7 @@ Step 5 runs in PowerShell and starts with `Set-Location "<worktree>"`.
 
 ## Phase 7 — Parity and end-to-end tests
 
-Delivers the parity harness (native outputs, the Pyodide run under Node, the comparison) and the Playwright end-to-end tests 1–11 with the local Pages server and the logging proxy.
+Delivers the parity harness (native outputs, the Pyodide run under Node, the comparison) and the Playwright end-to-end tests 1–12 with the local Pages server and the logging proxy.
 Done when `compare.py all` prints `Parity: OK` and the e2e tests pass in Chrome and Edge (locally if the Playwright download was approved, otherwise only on GitHub in Phase 8), and every writing tool refuses an unignored output path inside the work tree.
 
 ### Task 23: Parity harness, native side: make_large_workbook, native_outputs, compare
@@ -3142,8 +3142,10 @@ Spec 10.3 (Files, Inputs, Fixtures, Comparisons), 10.6 (recorded figures),
     (`report <case>: differs in <top-level keys>`); `<case>.pdf` on both sides or on neither
     (`pdf <case>: only one side`), compared with `compare_pdfs` (lines prefixed `pdf <case>: `);
     each fixture PDF (`pdf fixture-<f>: `); the two `dispatch-edge.json`; `pyodide/integrity.json`
-    exactly `{"wheel_tamper_failed": true, "core_name_mismatch_failed": true}`
-    (`integrity: <key> is not true`). A missing file is `missing: <relpath>`. Then it prints
+    exactly `{"core_name_mismatch_failed": true}` (anything else, including extra keys, a
+    non-object or unparsable text, gives the one line
+    `integrity: pyodide/integrity.json must be {"core_name_mismatch_failed": true}`; never a
+    traceback; Ruling W1 (2026-12-18)). A missing file is `missing: <relpath>`. Then it prints
     `summary(out)`. Last line `Parity: OK`, or `Parity: <n> problem(s).` with exit 1.
   - `pdf A B`: the `compare_pdfs` lines, then the same last line and exit code.
   - `summary`: header `| Measure | Recorded | CI budget |`, then `|---|---|---|`, then rows
@@ -3178,9 +3180,9 @@ Spec 10.3 (Files, Inputs, Fixtures, Comparisons), 10.6 (recorded figures),
   `git check-ignore -q` confirms it is ignored; every path given to Pyodide uses forward
   slashes). Writes `<out>/pyodide/<case>.json`, `<out>/pyodide/<case>.pdf`,
   `<out>/pyodide/fixture-<fixture>.pdf`, `<out>/pyodide/dispatch-edge.json`,
-  `<out>/pyodide/integrity.json` = `{"wheel_tamper_failed": true, "core_name_mismatch_failed": true}`
-  (a copy of the engine folder under `<out>/tamper/` with one byte of one wheel changed must
-  make `loadPyodide` fail; a core JSON copy under a wrong name must fail `checkNamedDigest`),
+  `<out>/pyodide/integrity.json` = `{"core_name_mismatch_failed": true}`
+  (a core JSON copy under a wrong name in `<out>/tamper/` must fail `checkNamedDigest`; the
+  wheel fingerprint is proven by e2e test 12 in real browsers, Ruling W1 (2026-12-18)),
   `<out>/pyodide/metrics.json` =
   `{"engine_ready_ms": n, "cases": {"<case>": {"read_ms": n, "pdf_ms": n}}, "heap_bytes_large": n}`
   (`HEAP8.length` after the large workbook's read and PDF); per-case timeout 300000 ms.
@@ -3236,12 +3238,11 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
   7. Fixtures: for each of T23 `FIXTURES`, read `<out>/fixtures/<f>.json` as text and run the
      pinned call with `pyodide.runPython` (the text passed in through `{globals}`); write
      `fixture-<f>.pdf` from the returned bytes (`toJs()`, then `destroy()`).
-  8. Integrity: copy the engine folder to `<out>/tamper/<folder name>/`; in the copy, XOR with
-     `0xff` the byte at `Math.floor(size / 2)` of the largest `.whl`; `loadPyodide` with the same
-     options from the copy must reject → `wheel_tamper_failed: true` (a resolve gives `false`).
-     Copy the core JSON bytes as `<out>/tamper/fmea-core-<x>.json`, where `<x>` is its real
+  8. Integrity: no wheel-tamper step (Pyodide under Node does not check wheel fingerprints; e2e
+     test 12 proves it in browsers, Ruling W1 (2026-12-18)). Copy the core JSON bytes as `<out>/tamper/fmea-core-<x>.json`, where `<x>` is its real
      12 hex with the first character changed (`'0'` → `'1'`, else `'0'`);
-     `checkNamedDigest` on that name must throw → `core_name_mismatch_failed: true`.
+     `checkNamedDigest` on that name must throw → `core_name_mismatch_failed: true`
+     (`false` when it did not throw); `integrity.json` holds exactly that one key.
   9. Write `metrics.json` (integers, keys as in Interfaces; `cases` holds every case run).
      Print only case names and timings, never file contents. Last line:
      `Pyodide outputs written to <out>/pyodide`; exit 0. `compare.py` gives the verdict.
@@ -3264,9 +3265,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
   6. `python tools/pages/parity/compare.py all --out <scratch>/parity`
 
   Expected: the T23 summary table, then the last line `Parity: OK`; `<scratch>/parity/pyodide/integrity.json`
-  holds both keys `true`. If `wheel_tamper_failed` is `false` (Pyodide under Node did not
-  check the wheel), stop and report: spec 10.3's integrity claim does not hold, and the user
-  decides. A report, dispatch or PDF difference is a real parity bug: find it with
+  holds exactly `{"core_name_mismatch_failed": true}`. A report, dispatch or PDF difference is a real parity bug: find it with
   superpowers:systematic-debugging; never loosen a `compare.py` rule. Keep `<scratch>/core`,
   `<scratch>/meta` and `frontend/dist-pages` for T25.
 
@@ -3662,7 +3661,7 @@ and the shared facts of Task 26 apply here too.
 
 - [ ] **Step 6: Run the whole e2e suite** (skip after T25's lock-file-only answer: it first runs
   in CI, T30). From `tools/pages/e2e/`, with the site and environment of T25 Step 10:
-  `npx playwright test`. Expected: `36 passed` (tests 0–11 in three projects; `24 passed` with
+  `npx playwright test`. Expected: `39 passed` (tests 0–12 in three projects; `24 passed` with
   two). Failures are handled as in Task 26 Step 7. Test 9 in particular: a missing violation in
   any browser means the CSP does not reach the worker there; stop and report (spec 12 item 7),
   the user decides.

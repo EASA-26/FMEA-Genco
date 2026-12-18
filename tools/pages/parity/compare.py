@@ -27,7 +27,7 @@ CI_BUDGETS = {
     "large.pdf_ms": 300000,
     "heap_bytes_large": HEAP_LIMIT_BYTES,
 }
-INTEGRITY_KEYS = ("wheel_tamper_failed", "core_name_mismatch_failed")
+INTEGRITY_KEYS = ("core_name_mismatch_failed",)
 _DROPPED = ("report_id", "generated_at")
 
 
@@ -160,10 +160,14 @@ def compare_all(out: Path) -> list[str]:
         problems += compare_dispatch(_json(n), _json(p))
     integrity = need("pyodide/integrity.json")
     if integrity:
-        data = _json(integrity)
-        for key in INTEGRITY_KEYS:
-            if data.get(key) is not True:
-                problems.append(f"integrity: {key} is not true")
+        try:
+            data = _json(integrity)
+        except ValueError:
+            data = None
+        if data != dict.fromkeys(INTEGRITY_KEYS, True):
+            problems.append(
+                'integrity: pyodide/integrity.json must be {"core_name_mismatch_failed": true}'
+            )
     return problems
 
 

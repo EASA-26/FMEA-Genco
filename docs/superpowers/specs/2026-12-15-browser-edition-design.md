@@ -1623,9 +1623,11 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   `/Length <n>` and dropping the `/CreationDate` and `/ModDate` values of the Info dictionary.
   Every stream must be byte-equal after decompression: content streams, embedded font subsets and
   images. The trailer `/ID` is not compared, since it is derived from the creation time.
-- **Integrity:** a copy of one wheel with one byte changed must make `loadPyodide` fail. A core
-  or assets JSON whose sha256 does not start with the 12 hex characters in its name must make
-  start-up fail.
+- **Integrity:** a core or assets JSON whose sha256 does not start with the 12 hex characters in
+  its name must make start-up fail. The wheel fingerprint check is not tested here: only in a
+  browser does Pyodide fetch each wheel with `fetch(url, {integrity})` built from the lock
+  file's sha256; under Node it reads the file without that check (Pyodide 314.0.8,
+  `node_getBinaryResponse`). End-to-end test 12 (10.4) proves it in all three browsers.
 - **Memory:** the wasm heap (`HEAP8.length`) after the large workbook's read and PDF is recorded,
   and must be ≤ 1 GB once the budgets are approved (10.6).
 
@@ -1650,6 +1652,8 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   header (like Pages), and logs every request into `<temp>`. Paths listed in its
   `--faults <file>` answer 404 with `Cache-Control: no-store`, so a browser never keeps the
   injected 404 (test 8).
+  A faults line `corrupt <name>` instead serves that file with status 200, the byte at offset
+  `len // 2` XORed with `0xff`, its usual MIME type and `Cache-Control: no-store` (test 12).
 - Each browser is launched with a proxy: `server` is `tools/pages/e2e/logging_proxy.py`, which
   refuses and logs every request, and `bypass` is `'127.0.0.1,localhost'`. Firefox also gets the
   preference `network.proxy.allow_hijacking_localhost: false`, so its loopback requests never go
@@ -1724,6 +1728,10 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
     - `navigator.serviceWorker.getRegistrations()` is empty.
 
     After sign-out, `sessionStorage` is empty as well.
+12. **Changed engine file.** With the faults line `corrupt <reportlab wheel>` (its file name
+    from the site's `fmea-lock.json`), the site log shows that wheel served with 200, the
+    workspace shows "The workspace could not be prepared", and **Try again** shows it again.
+    Once the line is removed, **Try again** opens the workspace and an upload works.
 
 **Unit tests (gating):** `node --test "tools/pages/unit/*.test.mjs"` (on Node 24 a folder argument
 fails), with no dependency. They import `createBrowserServer` and `createEngineHost` (4.2, 4.3)
