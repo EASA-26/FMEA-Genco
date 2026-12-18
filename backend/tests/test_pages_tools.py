@@ -2476,3 +2476,9 @@ def test_publish_post_check_only_warns():
         assert item in last, item
     for item in ("git push", "git revert", "git reset"):
         assert item not in last, item
+
+
+def test_workflow_comments_stay_in_their_step():
+    for chunk in steps_of("verify") + steps_of("publish"):
+        lines = [line for line in chunk.split("\n") if line.strip()]
+        assert not lines[-1].strip().startswith("#"), lines[0]

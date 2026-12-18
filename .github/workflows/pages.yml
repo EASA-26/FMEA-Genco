@@ -48,8 +48,8 @@ jobs:
           .venv-browser/Scripts/python.exe -m pip install -r requirements-dev.txt
           .venv-browser/Scripts/python.exe -m pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0
           .venv-browser/Scripts/python.exe -m pytest -q
-      # Every later python is .venv-server's: the native parity outputs come from it (spec 7.1 step 11).
       - name: Use .venv-server for the tools
+        # Every later python is .venv-server's: the native parity outputs come from it (spec 7.1 step 11).
         run: |
           echo "${{ github.workspace }}\.venv-server\Scripts" >> "$GITHUB_PATH"
       - name: Frontend packages
@@ -70,9 +70,9 @@ jobs:
       - name: Core and assets bundles
         run: |
           python tools/pages/build_core_bundle.py --cache "${{ runner.temp }}/engine-cache" --out "${{ runner.temp }}/core"
-      # Git Bash turns a value that starts with / into a Windows path for node;
-      # MSYS2_ENV_CONV_EXCL keeps FMEA_PAGES_BASE as written.
       - name: Pages build
+        # Git Bash turns a value that starts with / into a Windows path for node;
+        # MSYS2_ENV_CONV_EXCL keeps FMEA_PAGES_BASE as written.
         working-directory: frontend
         env:
           FMEA_PAGES_BASE: ${{ github.ref_name == 'main' && '/FMEA-Genco/' || '/FMEA-Genco/try/' }}
@@ -141,8 +141,8 @@ jobs:
           FMEA_PAGES_PASSWORD_HASH: ${{ vars.FMEA_PAGES_PASSWORD_HASH }}
         run: |
           python tools/pages/check_password_hash.py --gate-out "${{ runner.temp }}/site/gate.json"
-      # The only checkout that keeps the write token.
       - name: Check out gh-pages
+        # The only checkout that keeps the write token.
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: gh-pages
@@ -164,9 +164,9 @@ jobs:
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Publish ${{ github.ref_name == 'main' && 'root' || 'try' }} from ${GITHUB_SHA::7}"
           git push origin gh-pages
           echo "pushed=true" >> "$GITHUB_OUTPUT"
-      # Informational only: it never undoes the push. The query string only bypasses the CDN
-      # cache (max-age=600).
       - name: Post-publish check
+        # Informational only: it never undoes the push. The query string only bypasses the CDN
+        # cache (max-age=600).
         if: steps.push.outputs.pushed == 'true'
         continue-on-error: true
         env:
