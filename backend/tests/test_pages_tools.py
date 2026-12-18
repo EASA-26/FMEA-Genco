@@ -7,9 +7,13 @@ This file also holds the shared helpers later tasks reuse: ``REPO_ROOT``,
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import http.client
+import threading
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -2050,3 +2054,190 @@ def test_compare_all_integrity_is_exactly_the_core_name_check(tmp_path, text, ok
 def test_compare_all_reports_a_missing_integrity_file(tmp_path):
     cmp = load_tool("parity/compare.py")
     assert "missing: pyodide/integrity.json" in cmp.compare_all(tmp_path)
+
+
+# ---- Task 25: local Pages server, logging proxy, writing tools -----------------------------------
+
+BASE = "/FMEA-Genco/try/"
+
+
+@contextlib.contextmanager
+def run_server(server):
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_address[1]
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=10)
+
+
+def fetch(port: int, method: str, path: str):
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+    try:
+        conn.request(method, path)
+        resp = conn.getresponse()
+        return resp.status, {k.lower(): v for k, v in resp.getheaders()}, resp.read()
+    finally:
+        conn.close()
+
+
+def make_site_server(tmp_path: Path, files: dict[str, bytes], faults_text: str | None = None):
+    serve = load_tool("serve_site.py")
+    root = tmp_path / "site"
+    root.mkdir()
+    for name, data in files.items():
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+    log = tmp_path / "logs" / "site.jsonl"
+    log.parent.mkdir(exist_ok=True)
+    faults = tmp_path / "logs" / "faults.txt"
+    if faults_text is not None:
+        faults.write_text(faults_text, encoding="utf-8")
+    return serve.make_server(root, BASE, 0, log, faults), log, faults
+
+
+MIME_CASES = [
+    ("index.html", "text/html; charset=utf-8"),
+    ("a.js", "text/javascript; charset=utf-8"),
+    ("a.mjs", "text/javascript; charset=utf-8"),
+    ("a.css", "text/css; charset=utf-8"),
+    ("a.json", "application/json"),
+    ("a.wasm", "application/wasm"),
+    ("a.zip", "application/zip"),
+    ("a.whl", "application/octet-stream"),
+    ("a.png", "image/png"),
+    ("a.svg", "image/svg+xml"),
+    ("a.woff2", "font/woff2"),
+    ("a.txt", "text/plain; charset=utf-8"),
+    ("a.bin", "application/octet-stream"),
+]
+
+
+@pytest.mark.parametrize("name, mime", MIME_CASES)
+def test_serve_site_mime_types_and_cache_header(tmp_path, name, mime):
+    server, _, _ = make_site_server(tmp_path, {name: b"x"})
+    with run_server(server) as port:
+        status, headers, body = fetch(port, "GET", BASE + name)
+    assert status == 200 and body == b"x"
+    assert headers["content-type"] == mime
+    assert headers["cache-control"] == "max-age=600"
+    assert "content-security-policy" not in headers
+
+
+def test_serve_site_base_path_and_folder_index(tmp_path):
+    (tmp_path / "secret.txt").write_text("s", encoding="utf-8")
+    server, _, _ = make_site_server(
+        tmp_path, {"index.html": b"<html>i</html>", "engine/readme.txt": b"r"}
+    )
+    with run_server(server) as port:
+        _, _, a = fetch(port, "GET", BASE)
+        _, _, b = fetch(port, "GET", BASE + "index.html")
+        assert a == b == b"<html>i</html>"
+        for path in ("/", "/FMEA-Genco/other.txt", BASE + "missing.js", BASE + "engine/",
+                     "/FMEA-Genco/try/../secret.txt", BASE + "%2e%2e/secret.txt"):
+            assert fetch(port, "GET", path)[0] == 404, path
+        assert fetch(port, "POST", BASE)[0] == 405
+        assert fetch(port, "PUT", BASE)[0] == 405
+        status, _, body = fetch(port, "HEAD", BASE)
+        assert status == 200 and body == b""
+
+
+def test_serve_site_faults_answer_404_no_store_and_clear(tmp_path):
+    path = BASE + "engine/py-x/pyodide.asm.wasm"
+    server, _, faults = make_site_server(
+        tmp_path, {"engine/py-x/pyodide.asm.wasm": b"w"}, "pyodide.asm.wasm\n"
+    )
+    with run_server(server) as port:
+        status, headers, _ = fetch(port, "GET", path)
+        assert status == 404 and headers["cache-control"] == "no-store"
+        faults.write_text("", encoding="utf-8")
+        status, headers, _ = fetch(port, "GET", path)
+        assert status == 200 and headers["cache-control"] == "max-age=600"
+        faults.unlink()
+        assert fetch(port, "GET", path)[0] == 200
+
+
+def test_serve_site_corrupt_fault_changes_one_byte(tmp_path):
+    data = bytes(range(256)) * 4
+    server, log, faults = make_site_server(tmp_path, {"a.whl": data}, "corrupt a.whl\n")
+    with run_server(server) as port:
+        status, headers, body = fetch(port, "GET", BASE + "a.whl")
+        assert status == 200
+        assert headers["content-type"] == "application/octet-stream"
+        assert headers["cache-control"] == "no-store"
+        assert len(body) == len(data)
+        diff = [i for i in range(len(data)) if body[i] != data[i]]
+        assert diff == [512] and body[512] == data[512] ^ 0xFF
+        faults.write_text("", encoding="utf-8")
+        status, headers, body = fetch(port, "GET", BASE + "a.whl")
+        assert status == 200 and body == data and headers["cache-control"] == "max-age=600"
+    assert json.loads(log.read_text(encoding="utf-8").splitlines()[0])["status"] == 200
+
+
+def test_serve_site_logs_every_request(tmp_path):
+    server, log, _ = make_site_server(tmp_path, {"a.txt": b"x"})
+    with run_server(server) as port:
+        fetch(port, "GET", BASE + "a.txt?q=1")
+        fetch(port, "HEAD", BASE + "a.txt")
+        fetch(port, "POST", BASE + "a.txt")
+        fetch(port, "GET", BASE + "nope.txt")
+    lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert lines == [
+        {"method": "GET", "path": BASE + "a.txt?q=1", "status": 200},
+        {"method": "HEAD", "path": BASE + "a.txt", "status": 200},
+        {"method": "POST", "path": BASE + "a.txt", "status": 405},
+        {"method": "GET", "path": BASE + "nope.txt", "status": 404},
+    ]
+    serve = load_tool("serve_site.py")
+    site = tmp_path / "site"
+    assert serve.main(["--root", str(site), "--base", BASE, "--port", "0",
+                       "--log", str(site / "log.jsonl")]) == 2
+
+
+def test_logging_proxy_refuses_and_logs_connect_and_get(tmp_path):
+    proxy = load_tool("e2e/logging_proxy.py")
+    log = tmp_path / "proxy.jsonl"
+    with run_server(proxy.make_proxy(0, log)) as port:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("CONNECT", "example.invalid:443")
+        assert conn.getresponse().status == 403
+        conn.close()
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "http://fmea-leak-check.invalid/")
+        assert conn.getresponse().status == 403
+        conn.close()
+    lines = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    assert lines == [
+        {"method": "CONNECT", "host": "example.invalid"},
+        {"method": "GET", "host": "fmea-leak-check.invalid"},
+    ]
+
+
+WRITING_TOOLS = [
+    ("fetch_engine.py", ["--cache", "{out}"]),
+    ("build_core_bundle.py", ["--cache", "{d}", "--out", "{out}"]),
+    ("assemble_site.py", ["--target", "try", "--cache", "{d}", "--core", "{d}", "--meta", "{out}"]),
+    ("make_large_workbook.py", ["--out", "{out}"]),
+    ("parity/native_outputs.py", ["--out", "{out}"]),
+    ("serve_site.py", ["--root", "{d}", "--base", BASE, "--port", "0", "--log", "{out}/log.jsonl"]),
+    ("e2e/logging_proxy.py", ["--port", "0", "--log", "{out}/log.jsonl"]),
+]
+
+
+@pytest.mark.parametrize("tool, args", WRITING_TOOLS, ids=[t for t, _ in WRITING_TOOLS])
+def test_every_writing_tool_refuses_an_unignored_path_in_the_work_tree(tmp_path, tool, args):
+    repo = make_repo(tmp_path / "repo")
+    out, d = repo / "out", tmp_path / "dummy"
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_ACTIONS", "GITHUB_STEP_SUMMARY")}
+    done = subprocess.run(
+        [sys.executable, str(REPO_ROOT / "tools/pages" / tool),
+         *[a.format(out=out, d=d) for a in args]],
+        cwd=repo, capture_output=True, text=True, timeout=60, env=env,
+    )
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "Refusing to write inside the work tree: " in done.stderr
+    assert "is not ignored by git" in done.stderr
+    assert not out.exists()
