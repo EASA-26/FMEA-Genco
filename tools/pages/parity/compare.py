@@ -171,6 +171,15 @@ def compare_all(out: Path) -> list[str]:
     return problems
 
 
+def heap_gate(metrics: dict) -> str | None:
+    value = metrics.get("heap_bytes_large")
+    if not isinstance(value, int) or isinstance(value, bool):
+        return "Heap budget missed: no heap figure recorded"
+    if value > HEAP_LIMIT_BYTES:
+        return f"Heap budget missed: {value} bytes > 1 GiB"
+    return None
+
+
 def _finish(problems: list[str]) -> int:
     for line in problems:
         print(line)
@@ -186,6 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     all_parser = sub.add_parser("all")
     all_parser.add_argument("--out", type=Path, required=True)
+    all_parser.add_argument("--heap-gate", action="store_true")
     pdf_parser = sub.add_parser("pdf")
     pdf_parser.add_argument("a", type=Path)
     pdf_parser.add_argument("b", type=Path)
@@ -194,7 +204,17 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.reconfigure(encoding="utf-8")
     if args.command == "pdf":
         return _finish(compare_pdfs(_read(args.a), _read(args.b)))
-    problems = compare_all(args.out)
+    heap_problems: list[str] = []
+    if args.heap_gate:
+        try:
+            metrics = _json(args.out / "pyodide" / "metrics.json")
+        except (OSError, ValueError):
+            metrics = {}
+        message = heap_gate(metrics if isinstance(metrics, dict) else {})
+        if message:
+            print(message, flush=True)
+            heap_problems.append(message)
+    problems = heap_problems + compare_all(args.out)
     print(summary(args.out))
     return _finish(problems)
 

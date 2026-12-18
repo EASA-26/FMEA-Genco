@@ -2482,3 +2482,40 @@ def test_workflow_comments_stay_in_their_step():
     for chunk in steps_of("verify") + steps_of("publish"):
         lines = [line for line in chunk.split("\n") if line.strip()]
         assert not lines[-1].strip().startswith("#"), lines[0]
+
+
+def run_compare(out: Path, heap: int, gate: bool) -> subprocess.CompletedProcess[str]:
+    (out / "pyodide").mkdir(parents=True)
+    metrics = {
+        "engine_ready_ms": 1000,
+        "cases": {c: {"read_ms": 1, "pdf_ms": 1} for c in ("sample", "edge", "clean", "large")},
+        "heap_bytes_large": heap,
+    }
+    (out / "pyodide" / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if k != "GITHUB_ACTIONS"}
+    env["GITHUB_STEP_SUMMARY"] = str(out / "summary.md")
+    args = [sys.executable, str(REPO_ROOT / "tools/pages/parity/compare.py"), "all", "--out", str(out)]
+    if gate:
+        args.append("--heap-gate")
+    return subprocess.run(args, cwd=REPO_ROOT, capture_output=True, text=True, env=env)
+
+
+def test_heap_gate_fails_over_one_gib(tmp_path):
+    compare = load_tool("parity/compare.py")
+    assert compare.heap_gate({"heap_bytes_large": compare.HEAP_LIMIT_BYTES}) is None
+    assert compare.heap_gate({"heap_bytes_large": 1024 ** 3 + 1}) == "Heap budget missed: 1073741825 bytes > 1 GiB"
+    assert compare.heap_gate({}) == "Heap budget missed: no heap figure recorded"
+    result = run_compare(tmp_path / "out", 2 * 1024 ** 3, gate=True)
+    assert result.returncode == 1
+    assert "Heap budget missed: 2147483648 bytes > 1 GiB" in result.stdout
+
+
+def test_heap_is_only_reported_without_the_gate(tmp_path):
+    for result in (run_compare(tmp_path / "a", 2 * 1024 ** 3, gate=False),
+                   run_compare(tmp_path / "b", 512 * 1024 ** 2, gate=True)):
+        assert "Heap budget missed" not in result.stdout
+        assert "unrecognized arguments" not in result.stderr
+
+
+def test_workflow_parity_uses_the_heap_gate():
+    assert expand('python tools/pages/parity/compare.py all --out "<temp>/parity" --heap-gate') in job_text("verify")

@@ -1629,7 +1629,7 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   file's sha256; under Node it reads the file without that check (Pyodide 314.0.8,
   `node_getBinaryResponse`). End-to-end test 12 (10.4) proves it in all three browsers.
 - **Memory:** the wasm heap (`HEAP8.length`) after the large workbook's read and PDF is recorded,
-  and must be ≤ 1 GB once the budgets are approved (10.6).
+  and must be ≤ 1 GB and gates publishing (10.6).
 
 ### 10.4 End-to-end tests with Playwright (gating)
 
@@ -1812,23 +1812,22 @@ On the PC, in Chrome and in Edge, with a real workbook that stays on the PC:
 
 Screenshots, saved network logs and the downloaded PDF are kept outside the project folder.
 
-Record the timings of 10.6. **Proposed (item 13e):** if any manual budget is missed, work stops,
-the result is reported, and the root is not switched over (11.4) until the budget is met.
+Record the timings of 10.6. The timings are reported to the user next to the budgets of 10.6;
+they do not gate the switch-over (item 13e, decided 2026-12-18: memory only).
 
-### 10.6 Performance budgets (proposed, item 13e)
+### 10.6 Performance budgets (item 13e: memory only)
 
-These budgets are new; the spec proposes them for the user's approval. Once approved, the manual
-budgets apply to 10.5 and the heap limit gates publishing as part of the parity check (10.3). If
-the user declines, every figure is only recorded and reported, and nothing gates on it. Either
-way, 300 s is the large workbook's test timeout in CI.
+Decided 2026-12-18: the heap limit gates publishing as part of the parity check (10.3); the
+manual budgets are recorded and reported only, and nothing else gates on them. 300 s stays the
+large workbook's CI test timeout.
 
-| Measure | Budget (manual, on the PC and company network) | CI (recorded in the job summary; only the heap gates, once approved) |
+| Measure | Budget (manual, on the PC and company network) | CI (recorded in the job summary; only the heap gates) |
 |---|---|---|
 | First visit, empty cache: opening the link to the Upload area ready (after sign-in) | ≤ 60 s | — |
 | Repeat visit, warm cache: same span | ≤ 15 s | Engine ready ≤ 20 s |
 | Real workbook: "Reading sheets…" | ≤ 10 s | Sample ≤ 3 s; large ≤ 60 s |
 | PDF preview ready | ≤ 15 s | Sample ≤ 10 s; large ≤ 300 s (test timeout) |
-| Memory | Tab ≤ 1 GB in the browser's task manager after preview | wasm heap ≤ 1 GB for the large workbook (gating once approved) |
+| Memory | Tab ≤ 1 GB in the browser's task manager after preview | wasm heap ≤ 1 GB for the large workbook (gates publishing) |
 
 ---
 
@@ -1880,13 +1879,12 @@ way, 300 s is the large workbook's test timeout in CI.
 ### 11.3 User acceptance
 
 10.5 on `https://easa-26.github.io/FMEA-Genco/try/` in Chrome and Edge, with a real workbook that
-stays on the PC. The timings are recorded against the budgets of 10.6, which are **proposed**
-(item 13e). If the user approves them, a missed budget stops the switch-over until the budget is
-met (10.5). Otherwise the timings are reported and the user decides.
+stays on the PC. The timings are recorded against the budgets of 10.6, reported, and the user decides
+(item 13e: memory only).
 
 ### 11.4 Switch-over
 
-1. With the user's approval (and, if item 13e is approved, with every budget met, 11.3), merge
+1. With the user's approval (the timings are reported and the user decides, 11.3; item 13e: memory only), merge
    `feature/browser-edition` into `main` (no fast-forward). The `/try/` trigger is removed in
    the same merge.
 2. The push runs the workflow. `publish` replaces the root forwarder with the app and deletes
@@ -2040,6 +2038,7 @@ build-specific. Items d and e are recommended, but each applies only after the u
   CI limit of 1 GB of WebAssembly heap for the large workbook that stops a publish (10.3).
   **Recommended: yes.** Without it, the timings and the heap size are recorded for information
   only, and the switch-over follows the user's acceptance test (11.3).
+  Decided 2026-12-18: memory only — the heap limit gates publishing; the manual budgets are reported only.
 
 ---
 

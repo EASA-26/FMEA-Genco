@@ -82,7 +82,7 @@ PDF never leave the PC and are never stored.
   no wording changes.
 - **Conditional work.** 13d is T03, plus T04 Step 5 (install) and T34 Step 10 (refresh), which
   run only when T03 was done. 13e is T29. Each starts
-  with its own "Ask the user" step. Without 13e every timing and the heap size are recorded and
+  with its own "Ask the user" step. With 13e memory only, the heap gates and the manual budgets never gate: every timing is recorded and
   reported only (T30 reports the CI figures, T32 the manual ones).
 - **Server builds (D12).** `frontend/vite.config.js` stays unchanged (the same blob as at
   `fcebf11`, checked by T19). Browser-edition code
@@ -3675,7 +3675,7 @@ and the shared facts of Task 26 apply here too.
 
 ## Phase 8 — Workflow and the first CI run
 
-Delivers `.github/workflows/pages.yml`, the item 13e gates only if the user said yes, and the first approved push of `feature/browser-edition`.
+Delivers `.github/workflows/pages.yml`, the item 13e heap gate (13e memory only: the manual budgets never gate), and the first approved push of `feature/browser-edition`.
 Done when the `verify` job is green and the `publish` job stops on purpose with "Not published: FMEA_PAGES_PASSWORD_HASH is not set", with `gh-pages` unchanged, and the CI timings and heap size have been reported to the user next to their spec 10.6 figures.
 
 ### Task 28: Workflow: .github/workflows/pages.yml
@@ -3860,6 +3860,7 @@ Done when the `verify` job is green and the `publish` job stops on purpose with 
   — `ci(pages): verify and publish workflow for the browser edition`.
 
 ### Task 29: Performance budgets as gates (item 13e)
+User decision 13e (2026-12-18): memory only — see Ruling in Step 7.
 **Conditional on item 13e — do this task only if the user has said yes.**
 
 **Files:**
@@ -3937,11 +3938,10 @@ Done when the `verify` job is green and the `publish` job stops on purpose with 
 - [ ] **Step 6: Commit:** `tools/pages/parity/compare.py .github/workflows/pages.yml backend/tests/test_pages_tools.py`
   — `ci(pages): heap budget gates publishing (item 13e)`.
 
-- [ ] **Step 7: Record the manual gate.** This commit is the record that item 13e is yes:
-  `git -C <worktree> log --oneline --grep "(item 13e)"` prints one line, which is how T32 and T34
-  know that a missed manual budget stops the switch-over (spec 10.5, 11.3, 11.4). Tell the user:
-  "Done. From now on a publish stops if the large test workbook needs more than 1 GB, and the
-  public link is switched over only when every timing you measure meets its budget."
+- [ ] **Step 7: Ruling (item 13e: memory only).** The commit "(item 13e: memory only)" records
+  that the heap gate is on and the manual budgets never gate (spec 10.5, 11.3, 11.4). Tell the
+  user: "Done. From now on a publish stops if the large test workbook needs more than 1 GB of
+  memory. The timings you measure are reported to you and do not block the switch-over."
 
 ### Task 30: First push and a green verify job
 
@@ -4133,11 +4133,11 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
 **Files:**
 - None in the repository. The user keeps screenshots, saved network logs and the downloaded PDF
   in a folder outside the project folder (spec 10.5). Runs: the user's PC, in Chrome and Edge,
-  with a real workbook that stays on the PC. The budgets gate only if T29 was done.
+  with a real workbook that stays on the PC. The manual budgets never gate (13e memory only).
 
 **Interfaces:**
-- Consumes: T31 (the live `/try/` copy and the site password the user made); T29, if it was done
-  (then the manual budgets of spec 10.6 gate the switch-over).
+- Consumes: T31 (the live `/try/` copy and the site password the user made); T29 (13e memory only:
+  the manual budgets of spec 10.6 never gate the switch-over).
 - Produces: the user's acceptance result for Chrome and Edge, and the five measured figures for
   each browser, reported in chat. T34 starts only after this result.
 
@@ -4177,10 +4177,9 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
   Then repeat T31 Step 6 and Step 8 on the new run, and ask the user to repeat the failed steps
   (Step 2 again). If the fix would need `'unsafe-eval'` or a looser CSP, stop: the user decides.
 - [ ] **Step 4: Apply or report the budgets.**
-  - If T29 was done and any figure misses its limit in either browser: stop, and report which
-    figure missed and by how much. Do not start T34 until a new measurement meets every limit
-    (spec 10.5, 11.3).
-  - If T29 was not done: report each figure next to its limit, in a table per browser. The user
+  - The manual budgets never gate (13e memory only), so a missed limit does not stop T34 by
+    itself: report which figure missed and by how much.
+  - Report each figure next to its limit, in a table per browser. The user
     decides whether to go on (spec 11.3).
   - Either way, if Edge start-up is much slower than Chrome, mention Edge's enhanced security
     mode (spec 9.6).
@@ -4345,8 +4344,8 @@ Spec: 9.6, 11.4 (README first lines), 14 (README and CONTRACT items), D8.
 Runs: `<worktree>` (trigger removal, merge of `main`, tests), then `<project>` on `main` (merge
 and push only), then GitHub. Spec: 11.4, 7.4 ("At switch-over"), D7, D8.
 
-- [ ] **Step 1: Ask the user** (only after T32 passed in both browsers and T33 is committed; if
-  T29 was done, only when every manual budget was met) — "Acceptance passed. May I switch the
+- [ ] **Step 1: Ask the user** (only after T32 passed in both browsers and T33 is committed; 13e
+  memory only: the manual budgets never gate) — "Acceptance passed. May I switch the
   public link to the browser edition now? I merge feature/browser-edition into main; GitHub then
   publishes the app at https://easa-26.github.io/FMEA-Genco/ and removes the /try/ copy. Render
   stays as a spare until you decide to switch it off." Stop until they answer.

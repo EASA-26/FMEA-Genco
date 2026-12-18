@@ -90,7 +90,7 @@ jobs:
         run: |
           python tools/pages/parity/native_outputs.py --out "${{ runner.temp }}/parity"
           node tools/pages/parity/run_parity.mjs --site frontend/dist-pages --engine-paths "${{ runner.temp }}/core/engine-paths.json" --out "${{ runner.temp }}/parity"
-          python tools/pages/parity/compare.py all --out "${{ runner.temp }}/parity"
+          python tools/pages/parity/compare.py all --out "${{ runner.temp }}/parity" --heap-gate
       - name: End-to-end
         working-directory: tools/pages/e2e
         env:
