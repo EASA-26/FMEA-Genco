@@ -43,7 +43,11 @@ export default defineConfig({
       use: {
         browserName: 'firefox',
         launchOptions: {
-          firefoxUserPrefs: { 'network.proxy.allow_hijacking_localhost': false },
+          // Playwright's Firefox build forces PDFs into downloads; a default Firefox shows them, as users get.
+          firefoxUserPrefs: {
+            'network.proxy.allow_hijacking_localhost': false,
+            'pdfjs.disabled': false,
+          },
         },
       },
     },

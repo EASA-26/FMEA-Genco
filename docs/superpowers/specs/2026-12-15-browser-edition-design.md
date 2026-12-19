@@ -1662,7 +1662,8 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
 - Each browser is launched with a proxy: `server` is `tools/pages/e2e/logging_proxy.py`, which
   refuses and logs every request, and `bypass` is `'127.0.0.1,localhost'`. Firefox also gets the
   preference `network.proxy.allow_hijacking_localhost: false`, so its loopback requests never go
-  through the proxy.
+  through the proxy. Firefox also gets `pdfjs.disabled: false`, because Playwright's Firefox build otherwise
+  forces PDFs into downloads while a default Firefox shows them (Task 30 ruling, 2026-12-19).
 - **Positive control**, first in each project: a blank page (`about:blank`, no CSP) fetches
   `http://fmea-leak-check.invalid/`, which must appear in the proxy log. This proves the proxy is
   in use in that browser.

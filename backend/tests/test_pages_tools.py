@@ -2573,3 +2573,11 @@ def test_verify_pytest_shows_progress_and_the_slowest_tests():
     for name in ("Tests on the server pins", "Tests on the browser's library versions"):
         step = verify.split("      - name: " + name + "\n", 1)[1].split("\n      - name: ", 1)[0]
         assert "\n        timeout-minutes: 120\n" in "\n" + step + "\n"
+
+
+def test_e2e_firefox_project_pins_both_preferences():
+    text = (REPO_ROOT / "tools/pages/e2e/playwright.config.js").read_text(encoding="utf-8")
+    project = text.split("name: 'firefox'", 1)[1].split("\n    },\n", 1)[0]
+    prefs = re.search(r"firefoxUserPrefs:\s*\{(.*?)\}", project, re.S).group(1)
+    assert "'network.proxy.allow_hijacking_localhost': false" in prefs
+    assert "'pdfjs.disabled': false" in prefs

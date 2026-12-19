@@ -3311,7 +3311,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     `testDir: 'tests'`, `globalSetup: './tests/global-setup.js'`, `workers: 1`,
     `reporter: 'list'`, `outputDir: FMEA_E2E_OUTPUT`, `use: {headless: false, trace: 'off', screenshot: 'off', video: 'off', acceptDownloads: true, baseURL: 'http://127.0.0.1:8765' + base, proxy: {server: 'http://127.0.0.1:8766', bypass: '127.0.0.1,localhost'}}`;
     projects `chrome` (`channel: 'chrome'`), `msedge` (`channel: 'msedge'`), `firefox`
-    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false}`); `webServer` starts
+    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false, 'pdfjs.disabled': false}`); `webServer` starts
     both servers with logs and `faults.txt` in `FMEA_E2E_LOG_DIR`.
   - `tests/fixtures.js` exports `test` (auto fixture: log offsets at start; at the end the three
     checks of spec 10.4), `expect`, `markerKey` (`fmea-genco.signin` or `fmea-genco-try.signin`
