@@ -2597,3 +2597,60 @@ def test_e2e_firefox_projects_split_the_pdf_preference():
     assert "testMatch" not in firefox
     assert "testMatch: ['00-positive-control.spec.js', '13-open-in-new-tab.spec.js']," in firefox_pdf
     assert "testIgnore" not in firefox_pdf
+
+
+# --- Task 33: README and CONTRACT for the browser edition ---------------------------------
+
+README = REPO_ROOT / "README.md"
+CONTRACT = REPO_ROOT / "docs/CONTRACT.md"
+SPEC = REPO_ROOT / "docs/superpowers/specs/2026-12-15-browser-edition-design.md"
+
+
+def _doc_text(path: Path) -> str:
+    return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+
+
+def spec_readme_block() -> str:
+    lines = _doc_text(SPEC).split("\n")
+    start = next(i for i, ln in enumerate(lines) if ln.startswith("### 9.6 README wording to add"))
+    i = start + 1
+    while not lines[i].startswith(">"):
+        i += 1
+    out = []
+    while i < len(lines) and lines[i].startswith(">"):
+        out.append(lines[i][2:] if lines[i].startswith("> ") else "")
+        i += 1
+    return "\n".join(out)
+
+
+def readme_section(title: str) -> str:
+    lines = _doc_text(README).split("\n")
+    start = lines.index(f"## {title}")
+    body = []
+    for ln in lines[start + 1 :]:
+        if ln == "---":
+            break
+        body.append(ln)
+    return "\n".join(body).strip("\n")
+
+
+def test_readme_public_site_section_is_the_spec_text():
+    text = _doc_text(README)
+    assert readme_section("Public site (browser edition)") == spec_readme_block()
+    assert text.count("\n## Public site (browser edition)\n") == 1
+    assert "15. [Public site (browser edition)](#public-site-browser-edition)" in text
+
+
+def test_readme_top_lines_drop_the_wake_up_clause():
+    lines = _doc_text(README).split("\n")
+    assert "wakes up" not in "\n".join(lines[:8])
+    assert lines[3] == "(sign in with the account your administrator gave you)."
+
+
+def test_contract_names_the_browser_edition_interfaces():
+    text = _doc_text(CONTRACT)
+    for needle in ("class BrowserEngine", "backend/browser/dispatch.py", "upload_rules", "report_rules"):
+        assert needle in text
+    m = re.search(r"^### 4\.3 ", text, re.M)
+    assert m is not None
+    assert m.start() < text.index("\n## 5. PDF")
