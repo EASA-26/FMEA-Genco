@@ -945,8 +945,8 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
   another, sign-out and the idle wipe, if it received workbook bytes. A crash restarts it and the
   call gets the generic 500. A start slower than 180 s shows "The workspace could not be prepared".
 - The PDF and email (spec 4.3, 6 rows 20-25): one Blob and one object URL per (epoch, pdfVersion),
-  revoked at every reset; the download URL is revoked after 30 s. Email answers 501 with
-  `outlook_email: false` in `/api/me`. `/api/health` answers 404 "Not found.".
+  revoked at every reset; the download URL is revoked after 30 s. Email answers 501, and
+  `GET /api/auth/me` (and the sign-in answer) report `features.outlook_email: false`. `/api/health` answers 404 "Not found.".
 - The differences from the server: design spec section 6.
 - The shared origin (spec 9.4): publish only trusted apps under the account, and never create a
   user-site repository named `easa-26.github.io` (its root could register a service worker that
