@@ -39,11 +39,25 @@ export default defineConfig({
     { name: 'chrome', use: { channel: 'chrome' } },
     { name: 'msedge', use: { channel: 'msedge' } },
     {
+      // A default Firefox shows a PDF tab and saves downloads; Playwright's build does only one at a
+      // time. firefox keeps the build default (PDFs become downloads, which the download tests need);
+      // test 13, the PDF tab, runs in firefox-pdf instead.
       name: 'firefox',
+      testIgnore: '13-open-in-new-tab.spec.js',
       use: {
         browserName: 'firefox',
         launchOptions: {
-          // Playwright's Firefox build forces PDFs into downloads; a default Firefox shows them, as users get.
+          firefoxUserPrefs: { 'network.proxy.allow_hijacking_localhost': false },
+        },
+      },
+    },
+    {
+      name: 'firefox-pdf',
+      testMatch: ['00-positive-control.spec.js', '13-open-in-new-tab.spec.js'],
+      use: {
+        browserName: 'firefox',
+        launchOptions: {
+          // Playwright's Firefox build forces PDFs into downloads; a default Firefox shows them.
           firefoxUserPrefs: {
             'network.proxy.allow_hijacking_localhost': false,
             'pdfjs.disabled': false,

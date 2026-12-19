@@ -2575,9 +2575,25 @@ def test_verify_pytest_shows_progress_and_the_slowest_tests():
         assert "\n        timeout-minutes: 120\n" in "\n" + step + "\n"
 
 
-def test_e2e_firefox_project_pins_both_preferences():
+def test_e2e_firefox_projects_split_the_pdf_preference():
+    # Playwright's Firefox build forces PDFs into downloads: firefox keeps that for the
+    # download tests; firefox-pdf turns the viewer on for test 13 (Task 30 ruling, 2026-12-19).
     text = (REPO_ROOT / "tools/pages/e2e/playwright.config.js").read_text(encoding="utf-8")
-    project = text.split("name: 'firefox'", 1)[1].split("\n    },\n", 1)[0]
-    prefs = re.search(r"firefoxUserPrefs:\s*\{(.*?)\}", project, re.S).group(1)
-    assert "'network.proxy.allow_hijacking_localhost': false" in prefs
-    assert "'pdfjs.disabled': false" in prefs
+
+    def project(name: str) -> str:
+        return text.split(f"name: '{name}'", 1)[1].split("\n    },\n", 1)[0]
+
+    def prefs(block: str) -> str:
+        return re.search(r"firefoxUserPrefs:\s*\{(.*?)\}", block, re.S).group(1)
+
+    firefox, firefox_pdf = project("firefox"), project("firefox-pdf")
+    for block in (firefox, firefox_pdf):
+        assert "browserName: 'firefox'" in block
+        assert "'network.proxy.allow_hijacking_localhost': false" in prefs(block)
+    assert "pdfjs" not in prefs(firefox)
+    assert "'pdfjs.disabled'" not in firefox
+    assert "'pdfjs.disabled': false" in prefs(firefox_pdf)
+    assert "testIgnore: '13-open-in-new-tab.spec.js'," in firefox
+    assert "testMatch" not in firefox
+    assert "testMatch: ['00-positive-control.spec.js', '13-open-in-new-tab.spec.js']," in firefox_pdf
+    assert "testIgnore" not in firefox_pdf

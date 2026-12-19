@@ -46,14 +46,6 @@ test('02 full flow: sample workbook from upload to Report complete', async ({ pa
   const src = await frame.getAttribute('src');
   await expect.poll(() => page.frames().some((f) => f.url() === src), { timeout: 60000 }).toBe(true);
 
-  // Open in new tab: the popup shows that blob URL (an error page would change the URL).
-  const popupEvent = page.waitForEvent('popup');
-  await page.getByRole('link', { name: 'Open in new tab' }).click();
-  const popup = await popupEvent;
-  await popup.waitForLoadState();
-  expect(popup.url()).toBe(src);
-  await popup.close();
-
   // Download: the saved name and the bytes match the native PDF.
   await workflowStep(page, 'Export PDF').click();
   const downloadEvent = page.waitForEvent('download');

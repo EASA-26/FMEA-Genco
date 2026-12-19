@@ -11,7 +11,7 @@ export default function globalSetup() {
     [
       'tools/pages/parity/native_outputs.py',
       '--out', path.join(process.env.FMEA_E2E_LOG_DIR, 'native'),
-      '--only', 'sample,edge',
+      '--only', 'sample,edge,large',
     ],
     { cwd: repoRoot, stdio: 'inherit' },
   );

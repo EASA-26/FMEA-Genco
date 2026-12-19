@@ -93,8 +93,10 @@ export const test = base.extend({
     const badSite = siteLines.filter((l) => l.method !== 'GET' || !SITE_PATH_RE.test(l.path));
     expect(badSite, 'site requests outside the allowlist').toEqual([]);
     const allowedHosts = new Set(['fmea-leak-check.invalid']);
+    // firefox-pdf is Firefox with its PDF viewer on: it gets Firefox's background list, no other.
+    const browser = testInfo.project.name === 'firefox-pdf' ? 'firefox' : testInfo.project.name;
     for (const h of JSON.parse(fs.readFileSync(hostsFile, 'utf-8'))) {
-      if (h.browser === testInfo.project.name) allowedHosts.add(h.host);
+      if (h.browser === browser) allowedHosts.add(h.host);
     }
     const badHosts = linesSince(proxyLog, proxyOffset).filter((l) => !allowedHosts.has(l.host));
     expect(badHosts, 'hosts seen by the proxy').toEqual([]);
