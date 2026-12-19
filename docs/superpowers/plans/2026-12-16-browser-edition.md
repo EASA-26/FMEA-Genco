@@ -3321,7 +3321,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     `uploadWorkbook(page, caseName)`, `engineWorker(page)` (the worker whose `self.name` is
     `fmea-engine`), `setFaults(lines)`, `expectViolations(pattern)` (test 9 only),
     `SITE_PATH_RE` (allowlisted GET paths under the base).
-  - `tests/global-setup.js`: runs `FMEA_PYTHON tools/pages/parity/native_outputs.py --out <FMEA_E2E_LOG_DIR>/native --only sample,edge`.
+  - `tests/global-setup.js`: runs `FMEA_PYTHON tools/pages/parity/native_outputs.py --out <FMEA_E2E_LOG_DIR>/native --only sample,edge,large` (large since the Task 30 ruling, 2026-12-19, for test 04).
   - `background-hosts.json`: `[{"host", "browser", "reason"}]`, starts as `[]`; entries only
     from observed runs, each with a reason.
   - `tests/00-positive-control.spec.js`: on `about:blank`, `fetch('http://fmea-leak-check.invalid/')`
@@ -3457,7 +3457,7 @@ One approved npm and browser download. Spec 10.4 (Setup), 7.1 step 12,
   `FMEA_TEST_PASSWORD_FILE=<scratch>/meta/gate-test-password.txt`:
   `npx playwright test tests/00-positive-control.spec.js`. Expected: `3 passed` (chrome, msedge,
   firefox; `4 passed` with `firefox-pdf`, added by the Task 30 ruling, 2026-12-19). If Chrome
-  is not installed, run with `--project=msedge --project=firefox` and report it. If the control
+  is not installed, run with `--project=msedge --project=firefox --project=firefox-pdf` (firefox-pdf since the Task 30 ruling, 2026-12-19) and report it. If the control
   fails (a company policy can override a browser's proxy setting), stop and report: e2e then
   runs only in CI. A browser's own background host in the proxy log goes into
   `background-hosts.json` with its browser and reason; any other host: stop and report.

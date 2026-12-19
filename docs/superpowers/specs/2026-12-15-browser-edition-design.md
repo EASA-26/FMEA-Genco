@@ -996,7 +996,7 @@ the suite has only ever run there. Steps, in order:
     `packageCacheDir` (the engine folder, which already holds every wheel), so it neither
     downloads nor writes anything. Outputs go to `<temp>/parity`.
 12. **End-to-end** (10.4): Playwright projects `chrome` (`channel: 'chrome'`), `msedge`
-    (`channel: 'msedge'`) and `firefox`, headed, against `tools/pages/serve_site.py` serving
+    (`channel: 'msedge'`), `firefox` and `firefox-pdf` (10.4; Task 30 ruling, 2026-12-19), headed, against `tools/pages/serve_site.py` serving
     `dist-pages` under the base path. Results, traces, downloads and logs go to `<temp>`.
 13. `python tools/pages/check_data_guard.py site frontend/dist-pages --files "<temp>/site-files.sha256"`.
     It also fails if the tree differs from the step 9 list, which proves that parity and e2e wrote
