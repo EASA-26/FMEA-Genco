@@ -1638,9 +1638,13 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
 
 **Setup** (`tools/pages/e2e/`):
 - Projects (D9): `chrome` (`channel: 'chrome'`, the Google Chrome preinstalled on
-  `windows-latest`), `msedge` (`channel: 'msedge'`) and `firefox` (Playwright's own Firefox build,
-  not release Firefox). After `npm ci`, `npx playwright install firefox` runs (7.1); Chrome and
-  Edge are not downloaded. All run **headed**, so each browser's built-in PDF viewer is active.
+  `windows-latest`), `msedge` (`channel: 'msedge'`), and `firefox` and `firefox-pdf` (both
+  Playwright's own Firefox build, not release Firefox; they differ only in the PDF preference
+  below). After `npm ci`, `npx playwright install firefox` runs (7.1); Chrome and Edge are not
+  downloaded. All run **headed**, so the built-in PDF viewers of Chrome, Edge and `firefox-pdf`
+  are active. `chrome` and `msedge` run every test, `firefox` every test except 13, and
+  `firefox-pdf` only the positive control and test 13: 43 tests (14, 14, 13 and 2; Task 30
+  ruling, 2026-12-19).
 - `workers: 1`, so each test reads only the log lines written since it started. `trace`,
   `screenshot` and `video` are `off`, the reporter is `list`, and `outputDir` is under `<temp>` in
   CI (the ignored `tools/pages/e2e/test-results/` on the PC, 7.2); downloads are saved with
@@ -1662,8 +1666,12 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
 - Each browser is launched with a proxy: `server` is `tools/pages/e2e/logging_proxy.py`, which
   refuses and logs every request, and `bypass` is `'127.0.0.1,localhost'`. Firefox also gets the
   preference `network.proxy.allow_hijacking_localhost: false`, so its loopback requests never go
-  through the proxy. Firefox also gets `pdfjs.disabled: false`, because Playwright's Firefox build otherwise
-  forces PDFs into downloads while a default Firefox shows them (Task 30 ruling, 2026-12-19).
+  through the proxy. A default Firefox shows a PDF in a tab and still saves downloads, but
+  Playwright's Firefox build does only one at a time: it forces PDFs into downloads
+  (`pdfjs.disabled: true`), and with its viewer on it opens a downloaded PDF in the viewer, so
+  Playwright sees no download. So each behaviour is tested with the setting that makes it
+  observable: `firefox` keeps the build default, which the download tests need, and
+  `firefox-pdf` also gets `pdfjs.disabled: false`, for test 13 (Task 30 ruling, 2026-12-19).
 - **Positive control**, first in each project: a blank page (`about:blank`, no CSP) fetches
   `http://fmea-leak-check.invalid/`, which must appear in the proxy log. This proves the proxy is
   in use in that browser.
@@ -1672,7 +1680,8 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
     `DELETE`. This is the decisive check;
   - the **proxy log** holds only hosts on that browser's documented background list
     (`tools/pages/e2e/background-hosts.json`, one entry per host with its browser and reason,
-    such as the browser's own safe-browsing lookups on a download);
+    such as the browser's own safe-browsing lookups on a download; `firefox-pdf` uses exactly
+    Firefox's entries);
   - **no CSP violation** was reported. Violations are collected from a page
     `securitypolicyviolation` listener, from the engine's forwarded `{type: 'csp'}` messages
     (console text `[fmea-engine] CSP blocked`), and from console messages.
@@ -1691,7 +1700,6 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
    - upload, with the progress panel showing;
    - report and data checks;
    - Preview: the frame `src` is `blob:…#toolbar=0&navpanes=0`, and it loads;
-   - "Open in new tab": the popup's URL is that blob URL and it shows the PDF, with no error page;
    - Download: the saved name equals `report.pdf_filename`, and the bytes pass the 10.3 PDF
      comparison against the native PDF;
    - mail-app path: the `mailto:` href (captured by an init script) has the recipients, subject
@@ -1699,8 +1707,10 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
    - Finish → "Report complete" → start again.
 3. **Edge workbook:** Accept one, Accept all, Undo; Preview blocked, then allowed, then blocked
    again.
-4. **Remove and Cancel.** Cancel during "Reading sheets…" returns to an empty card; an immediate
-   re-upload succeeds. Remove, then upload again, succeeds.
+4. **Remove and Cancel.** Cancel during "Reading sheets…" of the large workbook (10.3), which
+   reads long enough to click Cancel in every browser, returns to an empty card; an immediate
+   re-upload of the sample succeeds. Remove, then upload again, succeeds (Task 30 ruling,
+   2026-12-19).
 5. **Idle.** `page.clock` is installed before the page loads. After the upload, the test
    fast-forwards 61 minutes. The 60-second check resets the engine (the engine worker closes),
    and the report stays on screen. The next action (Preview) returns to sign-in with "Session
@@ -1738,6 +1748,10 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
     from the site's `fmea-lock.json`), the site log shows that wheel served with 200, the
     workspace shows "The workspace could not be prepared", and **Try again** shows it again.
     Once the line is removed, **Try again** opens the workspace and an upload works.
+13. **Open in new tab**, sample workbook, in `chrome`, `msedge` and `firefox-pdf` (not `firefox`;
+    Task 30 ruling, 2026-12-19):
+    - upload; Preview: the frame `src` is `blob:…#toolbar=0&navpanes=0`, and it loads;
+    - "Open in new tab": the popup's URL is that blob URL and it shows the PDF, with no error page.
 
 **Unit tests (gating):** `node --test "tools/pages/unit/*.test.mjs"` (on Node 24 a folder argument
 fails), with no dependency. They import `createBrowserServer` and `createEngineHost` (4.2, 4.3)

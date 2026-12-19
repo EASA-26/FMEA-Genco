@@ -3311,7 +3311,9 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     `testDir: 'tests'`, `globalSetup: './tests/global-setup.js'`, `workers: 1`,
     `reporter: 'list'`, `outputDir: FMEA_E2E_OUTPUT`, `use: {headless: false, trace: 'off', screenshot: 'off', video: 'off', acceptDownloads: true, baseURL: 'http://127.0.0.1:8765' + base, proxy: {server: 'http://127.0.0.1:8766', bypass: '127.0.0.1,localhost'}}`;
     projects `chrome` (`channel: 'chrome'`), `msedge` (`channel: 'msedge'`), `firefox`
-    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false, 'pdfjs.disabled': false}`); `webServer` starts
+    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false}`, `testIgnore` test 13)
+    and `firefox-pdf` (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false, 'pdfjs.disabled': false}`,
+    `testMatch` tests 00 and 13 only; Task 30 ruling, 2026-12-19, spec 10.4); `webServer` starts
     both servers with logs and `faults.txt` in `FMEA_E2E_LOG_DIR`.
   - `tests/fixtures.js` exports `test` (auto fixture: log offsets at start; at the end the three
     checks of spec 10.4), `expect`, `markerKey` (`fmea-genco.signin` or `fmea-genco-try.signin`
@@ -3440,8 +3442,9 @@ One approved npm and browser download. Spec 10.4 (Setup), 7.1 step 12,
     `use`, it waits 500 ms, writes an empty faults file, and checks the lines past the offsets:
     (1) every site line has `method === 'GET'` and a path matching `SITE_PATH_RE`; (2) every proxy
     `host` is `fmea-leak-check.invalid` or in `background-hosts.json` for
-    `testInfo.project.name`; (3) no collected violation, except those matching the
-    `expectViolations` pattern; when that pattern was set, at least one violation matches it.
+    `testInfo.project.name` (`firefox` for `firefox-pdf`, Task 30 ruling, 2026-12-19); (3) no
+    collected violation, except those matching the `expectViolations` pattern; when that pattern
+    was set, at least one violation matches it.
   - `background-hosts.json`: `[]`.
   - `tests/00-positive-control.spec.js`: `positive control: the proxy sees a request from a page without CSP`:
     `page.goto('about:blank')`; `page.evaluate` of the fetch with its rejection caught;
@@ -3453,9 +3456,10 @@ One approved npm and browser download. Spec 10.4 (Setup), 7.1 step 12,
   `tools/pages/e2e/` with `FMEA_PAGES_BASE=/FMEA-Genco/try/` and
   `FMEA_TEST_PASSWORD_FILE=<scratch>/meta/gate-test-password.txt`:
   `npx playwright test tests/00-positive-control.spec.js`. Expected: `3 passed` (chrome, msedge,
-  firefox). If Chrome is not installed, run with `--project=msedge --project=firefox` and report
-  it. If the control fails (a company policy can override a browser's proxy setting), stop and
-  report: e2e then runs only in CI. A browser's own background host in the proxy log goes into
+  firefox; `4 passed` with `firefox-pdf`, added by the Task 30 ruling, 2026-12-19). If Chrome
+  is not installed, run with `--project=msedge --project=firefox` and report it. If the control
+  fails (a company policy can override a browser's proxy setting), stop and report: e2e then
+  runs only in CI. A browser's own background host in the proxy log goes into
   `background-hosts.json` with its browser and reason; any other host: stop and report.
 
 - [ ] **Step 11: Prove the end checks can fail** (local runs only). Add
@@ -3572,7 +3576,8 @@ Shared facts for every step:
 - [ ] **Step 7: Run the tests** (skip after T25's lock-file-only answer: they first run in CI,
   T30). From `tools/pages/e2e/`, with the site and environment of T25 Step 10:
   `npx playwright test`. Expected: `21 passed` (tests 0–6 in chrome, msedge and firefox;
-  `14 passed` with the projects T25 Step 10 used when Chrome is missing). These tests check
+  `14 passed` with the projects T25 Step 10 used when Chrome is missing; one more with
+  `firefox-pdf`, which runs only tests 0 and 13, Task 30 ruling, 2026-12-19). These tests check
   behaviour built in T13–T17, so they should pass at once. A failure is a defect: find it with
   superpowers:systematic-debugging and fix the code, never an end check, `SITE_PATH_RE` or a
   timeout of the spec. A fix in `frontend/src/**` or `frontend/index.html` follows the rebuild
@@ -3663,9 +3668,11 @@ and the shared facts of Task 26 apply here too.
 - [ ] **Step 6: Run the whole e2e suite** (skip after T25's lock-file-only answer: it first runs
   in CI, T30). From `tools/pages/e2e/`, with the site and environment of T25 Step 10:
   `npx playwright test`. Expected: `39 passed` (tests 0–12 in three projects; `24 passed` with
-  two). Failures are handled as in Task 26 Step 7. Test 9 in particular: a missing violation in
-  any browser means the CSP does not reach the worker there; stop and report (spec 12 item 7),
-  the user decides.
+  two). Since the Task 30 ruling (2026-12-19) the suite is tests 0–13 in four projects:
+  `43 passed` (14 in `chrome`, 14 in `msedge`, 13 in `firefox`, which skips 13, and 2 in
+  `firefox-pdf`, which runs only 0 and 13; `29 passed` without `chrome`). Failures are handled
+  as in Task 26 Step 7. Test 9 in particular: a missing violation in any browser means the CSP
+  does not reach the worker there; stop and report (spec 12 item 7), the user decides.
 
 - [ ] **Step 7: Run the Python suite.** `python -m pytest backend/tests -q`. Expected: all pass
   (T01's guard test also checks the new spec files).
