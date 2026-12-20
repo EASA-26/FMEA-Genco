@@ -43,7 +43,12 @@ MSG_DEV_PASSWORD = (
 
 
 def _gate_js_can_parse(v: str) -> bool:
-    """gate.js reads ASCII digits only: n, r and p must be plain ASCII digit runs."""
+    """Refuse anything but plain ASCII digit runs for n, r and p.
+
+    gate.js, like Python's int(), would also read a sign, '_' separators and surrounding
+    whitespace; hash_password never writes those forms, so a value holding one was not copied
+    as printed.
+    """
     if not v.isascii():
         return False
     parts = v.split("$")

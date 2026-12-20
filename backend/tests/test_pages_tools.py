@@ -1812,6 +1812,80 @@ def test_purge_deletes_at_once(tmp_path):
     assert "Not purged: assets/missing.js is not a published file in the try folder." in done.stdout
 
 
+@pytest.mark.parametrize("typed", ["./assets/old-0001.js", "assets//old-0001.js", "assets/./old-0001.js"])
+def test_purge_of_a_non_canonical_path_drops_its_retention_entry(tmp_path, typed):
+    # Final review A1/C4: the entry is dropped under the path that was deleted.
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b, pages, "try", today=D(12))
+    pub.purge(pages, "try", typed)
+    assert not (pages / "try" / "assets" / "old-0001.js").exists()
+    assert retained(pages) == {}
+
+
+def test_purge_refuses_a_path_spelled_with_other_case(tmp_path):
+    # Windows ignores case: the file would go, but its retention entry would stay.
+    pub = load_tool("publish_gh_pages.py")
+    a, b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    pub.publish(b, pages, "try", today=D(12))
+    with pytest.raises(pub.PublishError) as refused:
+        pub.purge(pages, "try", "Assets/old-0001.js")
+    assert str(refused.value) == "Not purged: Assets/old-0001.js is not a published file in the try folder."
+    assert (pages / "try" / "assets" / "old-0001.js").is_file()
+    assert set(retained(pages)) == {"assets/old-0001.js"}
+
+
+@pytest.mark.parametrize("target, relpath", [
+    ("root", ".GIT/config"), ("root", ".Git/config"), ("try", ".Git/SYNTHETIC.txt"),
+    ("try", "assets/.git/SYNTHETIC.txt"), ("try", "assets/.GIT/SYNTHETIC.txt"),
+])
+def test_purge_refuses_a_git_folder_in_any_case(tmp_path, target, relpath):
+    # Final review A2: a .git part is refused whatever its case and wherever it is.
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "try", today=D(10))
+    git_config = (pages / ".git" / "config").read_bytes()
+    planted = None
+    if target == "try":
+        planted = pages / "try" / relpath
+        planted.parent.mkdir(parents=True, exist_ok=True)
+        planted.write_bytes(b"SYNTHETIC")
+    with pytest.raises(pub.PublishError) as refused:
+        pub.purge(pages, target, relpath)
+    assert str(refused.value) == f"Not purged: {relpath} is not a published file in the {target} folder."
+    assert (pages / ".git" / "config").read_bytes() == git_config
+    if planted is not None:
+        assert planted.read_bytes() == b"SYNTHETIC"
+
+
+@pytest.mark.parametrize("key", [
+    ".git/config", ".GIT/config", "assets/.Git/config", "assets\\old-0001.js", "c:/old-0001.js",
+    "assets/old-0001.js:stream",
+])
+def test_publish_refuses_a_retention_key_that_is_not_a_plain_site_path(tmp_path, key):
+    # Final review A3: step 3 deletes old entries, so a key may never reach .git, a drive or a stream.
+    pub = load_tool("publish_gh_pages.py")
+    a, _b, _m = make_two_builds(tmp_path)
+    pages = make_pages(tmp_path)
+    pub.publish(a, pages, "root", today=D(10))
+    entry = {"superseded": "2026-01-01", "sha256": _sha(b"SYNTHETIC")}
+    planted = json.dumps({key: entry}, indent=2, sort_keys=True) + "\n"
+    (pages / "retention.json").write_bytes(planted.encode("utf-8"))
+    git_config = (pages / ".git" / "config").read_bytes()
+    index = (pages / "index.html").read_bytes()
+    with pytest.raises(pub.PublishError) as refused:
+        pub.publish(a, pages, "root", today=D(20))
+    assert str(refused.value) == "Not published: retention.json in the root folder is not valid."
+    assert (pages / ".git" / "config").read_bytes() == git_config
+    assert (pages / "index.html").read_bytes() == index
+    assert (pages / "retention.json").read_bytes() == planted.encode("utf-8")
+
+
 def test_root_publish_deletes_try(tmp_path):
     pub = load_tool("publish_gh_pages.py")
     a, _b, _m = make_two_builds(tmp_path)

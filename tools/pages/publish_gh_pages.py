@@ -58,14 +58,39 @@ def _walk(folder: Path) -> dict[str, str]:
     return found
 
 
+def _unsafe(relpath: str) -> bool:
+    """A path that could leave the folder, enter a .git folder (in any case) or name a drive or stream."""
+    parts = PurePosixPath(relpath).parts
+    return (
+        not relpath or not parts or "\\" in relpath or ":" in relpath or relpath.startswith("/")
+        or ".." in parts or any(part.lower() == ".git" for part in parts)
+    )
+
+
+def _spelled_as_on_disk(folder: Path, parts: tuple[str, ...]) -> bool:
+    """Every part names an entry with exactly that spelling (Windows ignores case when opening)."""
+    here = folder
+    for part in parts:
+        try:
+            names = os.listdir(here)
+        except OSError:
+            return False
+        if part not in names:
+            return False
+        here = here / part
+    return True
+
+
 def _read_map(folder: Path, target: str) -> dict[str, dict]:
     path = folder / RETENTION
     if not path.is_file():
         return {}
     data = path.read_bytes()
-    if guard.check_retention(data):
+    entries = json.loads(data.decode("utf-8")) if not guard.check_retention(data) else None
+    # Step 3 of publish deletes old entries' files, so a key must be a plain path inside the folder.
+    if entries is None or any(_unsafe(key) for key in entries):
         raise PublishError(f"Not published: retention.json in the {target} folder is not valid.")
-    return json.loads(data.decode("utf-8"))
+    return entries
 
 
 def _write_map(folder: Path, entries: dict[str, dict]) -> None:
@@ -137,17 +162,16 @@ def purge(pages: Path, target: str, relpath: str) -> None:
     posix = PurePosixPath(relpath)
     parts = posix.parts
     if (
-        not relpath or "\\" in relpath or posix.is_absolute() or ".." in parts or not parts
-        or parts[0] == ".git" or relpath == RETENTION or (target == "root" and parts[0] == "try")
-        or ":" in parts[0]
+        _unsafe(relpath) or posix.as_posix() == RETENTION
+        or (target == "root" and parts[0].lower() == "try")
     ):
         raise refusal
     path = folder.joinpath(*parts)
-    if path.is_symlink() or not path.is_file():
+    if path.is_symlink() or not path.is_file() or not _spelled_as_on_disk(folder, parts):
         raise refusal
     entries = _read_map(folder, target)
     path.unlink()
-    entries.pop(relpath, None)
+    entries.pop(posix.as_posix(), None)  # "./a.js" and "a//a.js" name the entry "a.js"
     _remove_empty_folders(folder)
     _write_map(folder, entries)
 
