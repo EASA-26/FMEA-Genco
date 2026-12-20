@@ -82,7 +82,8 @@ export function createEngineWorker({
       const msg = event.data;
       if (msg.type === 'init') return init(msg.config);
       if (msg.type === 'call') {
-        queue = queue.then(() => run(msg));
+        // A throw that run() does not catch (releasing its results) is a crash; the queue goes on.
+        queue = queue.then(() => run(msg)).catch(() => post({ type: 'fatal' }));
         return queue;
       }
       return Promise.resolve();

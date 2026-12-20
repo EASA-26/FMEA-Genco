@@ -62,12 +62,16 @@ export function parseHash(encoded) {
 }
 
 const utf8 = (text) => new TextEncoder().encode(text);
+// String.prototype.isWellFormed is missing before Chrome/Edge 111 and Firefox 119.
+const LONE_SURROGATE = /\p{Cs}/u;
+const wellFormed = (text) =>
+  (typeof text.isWellFormed === 'function' ? text.isWellFormed() : !LONE_SURROGATE.test(text));
 
 export async function verifyPassword(password, encoded) {
   if (typeof password !== 'string') return false;
-  // Python's strict UTF-8 encoding refuses a lone surrogate; so must the page.
-  if (!password.isWellFormed()) return false;
   try {
+    // Python's strict UTF-8 encoding refuses a lone surrogate; so must the page.
+    if (!wellFormed(password)) return false;
     const parsed = parseHash(encoded);
     if (parsed === null) return false;
     const { n, r, p, salt, key } = parsed;

@@ -107,7 +107,18 @@ export function createEngineHost({
     state = 'starting';
     const src = 'import(' + JSON.stringify(workerUrl) + ').catch(() => postMessage({type: "failed"}));';
     bootUrl = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }));
-    const current = new WorkerImpl(bootUrl, { type: 'module', name: 'fmea-engine' });
+    let current;
+    try {
+      current = new WorkerImpl(bootUrl, { type: 'module', name: 'fmea-engine' });
+    } catch {
+      // The browser refused the worker (for example a stricter policy): a failed start, not a hang.
+      revokeBoot();
+      clearTimers();
+      worker = null;
+      state = 'failed';
+      rejectWaiters(new EngineStartError());
+      return;
+    }
     worker = current;
     current.addEventListener('message', (event) => {
       if (current !== worker) return;
@@ -194,6 +205,7 @@ export function createEngineHost({
     if (signal?.aborted) return Promise.reject(abortError());
     if (state === 'ready') return Promise.resolve();
     ensureStarted();
+    if (state === 'failed') return Promise.reject(new EngineStartError()); // the start failed at once
     return new Promise((resolve, reject) => {
       const waiter = {
         ok: () => { signal?.removeEventListener('abort', onAbort); resolve(); },

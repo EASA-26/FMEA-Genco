@@ -148,6 +148,49 @@ test('a failed message or an error event before ready fails the start', async (t
   }
 });
 
+test('a worker the browser refuses to create fails the start at once; waiting calls get EngineStartError; Try again starts anew', async (t) => {
+  // Final review B1: new Worker can throw (for example a SecurityError under a stricter policy).
+  let refuse = true;
+  class Refused extends FakeWorker {
+    constructor(url, options) {
+      if (refuse) throw new DOMException('SYNTHETIC refusal', 'SecurityError');
+      super(url, options);
+    }
+  }
+  const { host, blobs, revoked, tick } = setup(t, Refused);
+
+  assert.doesNotThrow(() => host.ensureStarted());
+  assert.equal(host.state, 'failed');
+  assert.deepEqual(revoked, ['blob:test/0']);
+
+  const waited = await host.whenReady().then(() => null, (e) => e);
+  assert.ok(waited instanceof EngineStartError);
+  assert.equal(host.state, 'failed');
+  const called = await host.call('report').then(() => null, (e) => e);
+  assert.ok(called instanceof EngineStartError);
+
+  // The restart after a reset runs from a timer: it must end in failed too, answering its waiters.
+  host.reset({ restart: true });
+  const queued = host.whenReady().then(() => null, (e) => e);
+  assert.doesNotThrow(() => tick(0));
+  assert.ok((await queued) instanceof EngineStartError);
+  assert.equal(host.state, 'failed');
+  tick(ENGINE_START_TIMEOUT_MS);
+  assert.equal(host.state, 'failed');
+  assert.equal(FakeWorker.instances.length, 0);
+  assert.deepEqual(revoked, blobs.map((_, i) => 'blob:test/' + i));
+
+  // Try again once the browser allows the worker.
+  refuse = false;
+  const ready = host.whenReady();
+  assert.equal(host.state, 'starting');
+  FakeWorker.instances[0].emit({ type: 'loaded' });
+  FakeWorker.instances[0].emit({ type: 'ready' });
+  await ready;
+  assert.equal(host.state, 'ready');
+  host.discardNow();
+});
+
 test('generation moves on upload start and on reset; a stale reply is dropped', async (t) => {
   const h = held();
   const { host } = setup(t, autoEngine(h.handler));

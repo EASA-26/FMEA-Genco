@@ -65,3 +65,20 @@ test('lockoutKey normalises like the server', () => {
   assert.equal(lockoutKey('\ufeffAdmin'), '\ufeffadmin');
   assert.equal(lockoutKey('Other'), 'other');
 });
+
+test('without String.prototype.isWellFormed a lone surrogate still fails and a right password still matches', async (t) => {
+  // Final review B3: Chrome/Edge before 111 and Firefox before 119 lack isWellFormed.
+  const saved = Object.getOwnPropertyDescriptor(String.prototype, 'isWellFormed');
+  delete String.prototype.isWellFormed;
+  t.after(() => Object.defineProperty(String.prototype, 'isWellFormed', saved));
+  assert.equal(typeof ''.isWellFormed, 'undefined');
+  assert.equal(await verifyPassword(V.password, V.hash), true);
+  assert.equal(await credentialsMatch('admin', V.password, V.hash), true);
+  const E = vec('match-emoji-password');
+  assert.equal(await verifyPassword(E.password, E.hash), true);
+  for (const name of ['lone-surrogate-fails', 'lone-surrogate-vs-replacement-char']) {
+    const L = vec(name);
+    assert.equal(await verifyPassword(L.password, L.hash), false, name);
+    assert.equal(await credentialsMatch('admin', L.password, L.hash), false, name);
+  }
+});

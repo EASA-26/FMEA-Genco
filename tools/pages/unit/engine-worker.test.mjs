@@ -134,6 +134,32 @@ test('an exception in the glue posts fatal', async () => {
   assert.deepEqual(t.posted.slice(1).map((p) => p.message), [{ type: 'fatal' }]);
 });
 
+test('a call that fails after its reply posts fatal and later calls still run', async () => {
+  // Final review D8: a throw while releasing the Python results must not block the call queue.
+  const t = setup();
+  await t.init();
+  const original = t.fake.engine.get_report;
+  let first = true;
+  t.fake.engine.get_report = (...args) => {
+    const result = original(...args);
+    if (first) {
+      first = false;
+      result.destroy = () => { throw new Error('SYNTHETIC destroy failure'); };
+    }
+    return result;
+  };
+  const settle = (p) => p.then(() => 'resolved', () => 'rejected');
+  const a = settle(t.call(1, 'report'));
+  const b = settle(t.call(2, 'report'));
+  assert.equal(await a, 'resolved');
+  assert.equal(await b, 'resolved');
+  assert.deepEqual(t.posted.slice(1).map((p) => p.message), [
+    { type: 'reply', id: 1, status: 200 },
+    { type: 'fatal' },
+    { type: 'reply', id: 2, status: 200 },
+  ]);
+});
+
 test('importing the module outside a worker posts nothing', async () => {
   const postMessage = mock.fn();
   const addEventListener = mock.fn();

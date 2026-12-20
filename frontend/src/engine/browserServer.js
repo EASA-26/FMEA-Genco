@@ -9,6 +9,7 @@ import {
 export const IDLE_LIMIT_MS = 3600000;
 export const ASK_WAIT_MS = 200;
 export const ACTIVITY_SEND_MS = 60000;
+export const OUT_GRACE_MS = 2 * ASK_WAIT_MS;
 export const GATE_TIMEOUT_MS = 30000;
 export const LOGIN_MAX_FAILURES = 5;
 export const LOGIN_WINDOW_MS = 300000;
@@ -64,6 +65,9 @@ export function createBrowserServer({
   const failures = new Map();
   let lastSent = null;
   let askWait = null;
+  // When this tab signed out or heard 'out'. Another tab may have sent an activity 'at' just
+  // before it heard the 'out'; an 'at' up to OUT_GRACE_MS after this moment is such a message.
+  let signedOutAt = null;
 
   async function loadGate() {
     const controller = new AbortController();
@@ -119,9 +123,11 @@ export function createBrowserServer({
       const { at } = m;
       if (typeof at !== 'number' || !Number.isFinite(at)) return;
       if (at > now() || now() - at > IDLE_LIMIT_MS) return;
+      if (signedOutAt !== null && at <= signedOutAt + OUT_GRACE_MS) return;
       const own = markerAt();
       if (own === null || at > own) writeMarker(at); // no marker, a malformed one, or an older at
     } else if (m.type === 'out' && hasExactKeys(m, ['type'])) {
+      signedOutAt = now();
       if (markerExists()) {
         storage.removeItem(markerKey);
         host.reset({ restart: false });
@@ -186,6 +192,7 @@ export function createBrowserServer({
     }
     failures.delete(key);
     if (host.dirty) host.reset({ restart: true });
+    signedOutAt = null;
     const at = now();
     writeMarker(at);
     lastSent = at;
@@ -207,6 +214,7 @@ export function createBrowserServer({
     if (route === '/api/auth/login' && method === 'POST') return handleLogin(init);
     if (route === '/api/auth/logout' && method === 'POST') {
       const wasValid = markerValid();
+      signedOutAt = now();
       host.reset({ restart: true });
       storage.removeItem(markerKey);
       post({ type: 'out' });

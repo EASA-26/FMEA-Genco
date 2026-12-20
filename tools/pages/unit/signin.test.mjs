@@ -2,7 +2,7 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  createBrowserServer, IDLE_LIMIT_MS, ASK_WAIT_MS, GATE_TIMEOUT_MS, LOGIN_WINDOW_MS, ME_PAYLOAD,
+  createBrowserServer, IDLE_LIMIT_MS, ASK_WAIT_MS, OUT_GRACE_MS, GATE_TIMEOUT_MS, LOGIN_WINDOW_MS, ME_PAYLOAD,
 } from '../../../frontend/src/engine/browserServer.js';
 import {
   MSG_NOT_SIGNED_IN, MSG_LOGIN_FAILED, MSG_LOGIN_RATE_LIMITED, MSG_BAD_REQUEST_FORMAT, MSG_NO_REPORT,
@@ -208,6 +208,35 @@ test('out removes every other tab\'s marker and resets its engine without restar
   assert.equal(alive().length, 1, 'only the logging-out tab restarted');
   const r = await b.engineFetch('/api/report');
   assert.equal(r.status, 401);
+});
+
+test('after a sign-out, an at sent before the other tabs heard out is ignored; a later sign-in is adopted', async (t) => {
+  // Final review A4/B2: a third tab's activity at, posted just before it heard the out, must not
+  // sign the tab that signed out (or the tab that heard the out) in again.
+  const grace = OUT_GRACE_MS;
+  assert.equal(grace, 2 * ASK_WAIT_MS);
+  const { ch } = listen(t);
+  const a = tab(t);
+  const b = tab(t);
+  await login(a);
+  await delay(20);
+  assert.notEqual(marker(b), null);
+  const out = clock.now();
+  await a.engineFetch('/api/auth/logout', post());
+  await delay(20);
+  assert.equal(marker(a), null);
+  assert.equal(marker(b), null);
+  clock.advance(grace);
+  ch.send({ type: 'at', at: out });
+  ch.send({ type: 'at', at: out + grace });
+  await delay(30);
+  assert.equal(marker(a), null, 'the tab that signed out stays signed out');
+  assert.equal(marker(b), null, 'the tab that heard out stays signed out');
+  clock.advance(1);
+  ch.send({ type: 'at', at: clock.now() });
+  await delay(30);
+  assert.equal(marker(a), JSON.stringify({ v: 1, at: clock.now() }));
+  assert.equal(marker(b), JSON.stringify({ v: 1, at: clock.now() }));
 });
 
 test('other message shapes, a future at and an at older than 60 minutes are ignored', async (t) => {
