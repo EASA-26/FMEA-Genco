@@ -20,7 +20,11 @@ test('03 edge workbook: accept one, accept all, undo; preview blocked, allowed, 
   // Accept one error, then the rest with Accept all.
   await reportSection(page, 'Data Checks').click();
   const errors = page.locator('.issue-group-error');
+  await expect(errors.locator('.count-pill')).toHaveText('3');
   await errors.getByRole('button', { name: /^Accept:/ }).first().click();
+  // The single accept took effect: one error moved to Accepted before Accept all is pressed.
+  await expect(errors.locator('.count-pill')).toHaveText('2');
+  await expect(page.locator('.issue-group-accepted .count-pill')).toHaveText('1');
   await errors.getByRole('button', { name: 'Accept all' }).click();
   await expect(
     page.getByRole('status').filter({ has: page.locator('.alert-label').getByText('Ready', { exact: true }) }),

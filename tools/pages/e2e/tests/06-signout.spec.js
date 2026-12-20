@@ -27,6 +27,8 @@ test('06 sign-out in one tab closes the engine of the other', async ({ page, con
   await page.getByRole('button', { name: 'Sign out' }).click();
   const signedOut = page.getByRole('status').filter({ hasText: 'Signed out' });
   await expect(signedOut).toBeVisible();
+  // hasText ignores case, so 'You have signed out.' alone would match: check the label itself.
+  await expect(signedOut.locator('.alert-label')).toHaveText('Signed out');
   await expect(signedOut).toContainText('You have signed out.');
 
   // B's engine closes at once and its screen does not change.
