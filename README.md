@@ -286,7 +286,7 @@ not a pair for each UOIR.
 app.py                      Starts the web server (reads HOST / PORT / DATABRICKS_APP_PORT)
 start-app.bat               Windows: double-click to (re)start the app and open it in the browser
 app.yaml                    Databricks Apps configuration (not used locally)
-render.yaml                 Render configuration for the public link (not used locally)
+render.yaml                 Render configuration for the spare server copy (not used locally)
 requirements.txt            Runtime Python packages (pinned)
 requirements-dev.txt        Test-only packages (pytest, httpx, PyMuPDF)
 .env.example                Local settings template; copy to .env
@@ -1384,7 +1384,8 @@ public history of the `gh-pages` branch, so never go back to an old password.
 2. On GitHub, open the repository's **Settings → Secrets and variables → Actions → Variables**,
    edit `FMEA_PAGES_PASSWORD_HASH`, paste the new value and click **Update variable**.
 3. Open **Actions → Publish browser edition**, open the latest run on `main` and click
-   **Re-run all jobs**.
+   **Re-run all jobs**. If GitHub no longer offers **Re-run all jobs** (a run can be re-run only
+   within 30 days), push any small commit to `main` instead; that run publishes the new hash.
 
 The new password works about 10 minutes after the run finishes.
 
@@ -1423,13 +1424,11 @@ for your data.
 3. **Check it.** When the deploy shows *Live*, open the link, sign in as `admin`
    with your new password, and run a SYNTHETIC workbook through to Export.
    `/api/health` returns `{"status":"ok"}`.
-4. **Share it.** The public link is
-   `https://easa-26.github.io/FMEA-Genco/`: a small page on the `gh-pages`
-   branch, published by GitHub Pages (Settings → Pages → Deploy from a branch →
-   `gh-pages` / root), that forwards visitors to the Render app
-   (`https://fmea-genco.onrender.com`). Put it in the repository's
-   **About → Website** box. If the Render link ever changes, update the link in
-   `index.html` and `404.html` on the `gh-pages` branch.
+4. **The public link.** `https://easa-26.github.io/FMEA-Genco/` now runs the
+   browser edition (see [Public site (browser edition)](#public-site-browser-edition)).
+   Only the "Publish browser edition" workflow writes the `gh-pages` branch behind
+   it. The Render app stays reachable at its own address,
+   `https://fmea-genco.onrender.com`, as a spare until it is switched off.
 
 Free plan limits: the app sleeps after 15 minutes without visitors, and the
 next visit waits about a minute while it wakes; it has a small server (512 MB,

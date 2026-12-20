@@ -495,7 +495,7 @@ Every worker start sets `epoch += 1`, `dirty = false` and `state = starting`. Ev
 | `getMe` while `stopped` or `failed` | Starts a new worker in the background and answers without waiting, so the engine loads while the sign-in page shows (D10, 4.4). |
 | An engine call while `stopped` or `failed` | Starts a new worker and waits for it. |
 | An engine call while `starting` | Waits for `ready`. |
-| Start-up fails: `{type: 'failed'}`, the worker's `error` event before `ready`, or no `ready` within `ENGINE_START_TIMEOUT_MS = 180000` of `new Worker` | `terminate()`, `state = failed`. Only the calls waiting for this start answer 503 (section 8). The next call starts a new worker (rows above), so Try again, a new upload or a new sign-in all retry. |
+| Start-up fails: `{type: 'failed'}`, `new Worker` throwing (the browser refuses the worker; no timer is set), the worker's `error` event before `ready`, or no `ready` within `ENGINE_START_TIMEOUT_MS = 180000` of `new Worker` | `terminate()`, `state = failed`. Only the calls waiting for this start answer 503 (section 8). The next call starts a new worker (rows above), so Try again, a new upload or a new sign-in all retry. |
 
 **Resets, crashes and leaving:**
 
@@ -648,7 +648,8 @@ loaded". A malformed hash string loads but never matches, as `verify_password` r
     units (`.length`).
   - Otherwise the password is always derived and checked, then the username is compared. A
     password that is not well-formed UTF-16 (`isWellFormed()` false) is a failure, as Python's
-    strict UTF-8 encoding makes it (`passwords.py:37`, `:87-90`).
+    strict UTF-8 encoding makes it (`passwords.py:37`, `:87-90`). Where `isWellFormed` is
+    missing (Chrome and Edge before 111, Firefox before 119), `/\p{Cs}/u` finds a lone surrogate.
   - The username must equal `admin` after trimming with the whitespace set of Python's
     `str.strip()`, which differs slightly from JS `trim()` (Render's `ADMIN_USERNAME`,
     `render.yaml:26-27`).
@@ -701,6 +702,9 @@ not a lock (9.1).
   answer, it answers 401.
 - Messages of any other shape are ignored, and so is an `at` in the future or older than
   60 minutes.
+- A tab that signed out, or heard `out`, also ignores an `at` that is not newer than that moment
+  plus `OUT_GRACE_MS = 400` (twice the ask wait): another tab sent it just before it heard the
+  `out`, and it must not sign this tab in again. A sign-in in this tab ends the rule.
 - Signing in in one tab never closes another tab's workbook (D4). On the server it did (section
   6, row 5).
 - In practice:
@@ -1488,7 +1492,8 @@ workbook is read on the PC and not on another machine.
 > 2. On GitHub, open the repository's **Settings → Secrets and variables → Actions → Variables**,
 >    edit `FMEA_PAGES_PASSWORD_HASH`, paste the new value and click **Update variable**.
 > 3. Open **Actions → Publish browser edition**, open the latest run on `main` and click
->    **Re-run all jobs**.
+>    **Re-run all jobs**. If GitHub no longer offers **Re-run all jobs** (a run can be re-run only
+>    within 30 days), push any small commit to `main` instead; that run publishes the new hash.
 >
 > The new password works about 10 minutes after the run finishes.
 >
@@ -1773,7 +1778,9 @@ tests cover:
     one tab never resets another tab's engine (D4);
   - activity sends at most one `at` a minute per tab;
   - `out` removes every other tab's marker and resets its engine, so its next call gets 401;
-  - a message of any other shape, and an `at` in the future or older than 60 minutes, is ignored.
+  - a message of any other shape, and an `at` in the future or older than 60 minutes, is ignored;
+  - after a sign-out, in the tab that signed out and in a tab that heard `out`, an `at` up to
+    400 ms newer than that moment is ignored and a later one is adopted.
 - **Idle check:** `checkIdle()` with a marker older than 60 minutes, and no newer `at` from another
   tab, removes the marker and resets a `dirty` engine, with no call; the next call gets 401. The
   60-second timer and the `visibilitychange` hook live in `client.js` and are covered by e2e
@@ -1909,6 +1916,10 @@ stays on the PC. The timings are recorded against the budgets of 10.6, reported,
    `try/`.
 3. Check `https://easa-26.github.io/FMEA-Genco/` (allow about 10 minutes for caches).
 
+From the switch-over on, re-run only runs on `main`. Re-running an older run of
+`feature/browser-edition` (one stays re-runnable for 30 days) would publish its old build at
+`/try/` again: the guard accepts a root site plus `try/`.
+
 This merge also ships the README public-site section (9.6), the README's first lines
 (`README.md:3-5`: the clause about the first visit taking up to a minute "while it wakes up" is
 dropped) and the `docs/CONTRACT.md` changes. 11.5 removes only the remaining Render references.
@@ -1928,7 +1939,9 @@ Once the user is satisfied:
 
 **While Render still exists** (full rollback to the forwarder):
 1. GitHub → **Actions → Publish browser edition → ⋯ → Disable workflow**, so later pushes do not
-   republish.
+   republish, and cancel any queued or running "Publish browser edition" run (open it →
+   **Cancel workflow**): disabling does not stop a run that has already started, and its publish
+   could land after the rollback.
 2. With the user's approval, one commit on `gh-pages` restores `index.html` and `404.html` from
    `eb05aa5` and removes the app files. Visitors reach Render again within about 10 minutes.
    - Make it in a temporary worktree outside the project folder:
@@ -1944,9 +1957,9 @@ Once the user is satisfied:
    - Remove the worktree afterwards: `git worktree remove <temp folder>`.
 
 **After Render is gone** (version rollback):
+- revert the bad commit on `main`, which publishes normally, **or**
 - **Actions →** the last good run on `main` → **Re-run all jobs** (it rebuilds and republishes
-  that commit), **or**
-- revert the bad commit on `main`, which publishes normally.
+  that commit). GitHub re-runs a run only within 30 days of it; for an older run, revert.
 
 ---
 

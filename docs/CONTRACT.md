@@ -47,7 +47,7 @@ Constraints for all code:
 README.md                  setup, rules and deployment guide for engineers/operators       [DOCS]
 app.py                     entrypoint: uvicorn.run(**server_options(settings))             [API]
 app.yaml                   Databricks Apps config (inert locally)                        [API]
-render.yaml                Render Blueprint for the public link (inert locally)          [API]
+render.yaml                Render Blueprint for the spare server copy (inert locally)    [API]
 requirements.txt / -dev    pinned deps                                                    [owner]
 .env.example                                                                              [API]
 backend/
@@ -924,10 +924,12 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
 ### 4.3 Browser edition (public site)
 
 - Where it runs (design spec 3, 4.1, 4.2): the public site runs the same core in the visitor's
-  browser. Pyodide 314.0.8 runs in a module worker started from a `blob:` bootstrap, and the core
-  (`backend/` parser, builder, PDF and `BrowserEngine`) is unchanged. The server never imports
-  `backend/browser/dispatch.py`; `BrowserEngine` (section 2) shares only the rules modules
-  `upload_rules` and `report_rules` with it.
+  browser. Pyodide 314.0.8 runs in a module worker started from a `blob:` bootstrap. The parser,
+  builder, PDF, session store (`sessions/store.py`) and report services (`api/services.py`) run
+  unchanged. The new `BrowserEngine` (section 2, `backend/browser/dispatch.py`, public site only)
+  calls them in place of the FastAPI routes; it imports `api/upload_rules`, `api/report_rules`,
+  `api/services`, `sessions/store`, `report/models` and `config/mapping`, so a change to any of
+  them reaches the public site too. The server never imports `backend/browser/dispatch.py`.
 - The transport (spec 4.3): `frontend/src/api/client.js` has four branches behind
   `import.meta.env.MODE === 'pages'`. `frontend/src/engine/browserServer.js` answers every `/api`
   call as a `Response` with the server's statuses and messages, copied in `serverMessages.js` and
@@ -941,19 +943,30 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
   `fmea-genco-try.signin` (test copy), value `{"v": 1, "at": <epoch ms>}`, and a `BroadcastChannel`
   of the same name. The idle limit is 60 minutes, checked every 60 s and on `visibilitychange`.
   Nothing else is stored.
-- The engine's lifecycle (spec 4.2, 8): the worker is replaced after Remove, Finish, Upload
-  another, sign-out and the idle wipe, if it received workbook bytes. A crash restarts it and the
-  call gets the generic 500. A start slower than 180 s shows "The workspace could not be prepared".
+- The engine's lifecycle (spec 4.2, 4.4, 8): sign-out replaces this tab's worker and ends the
+  worker of every other open tab that holds a sign-in marker. An upload over a running call
+  replaces the worker. Remove, Finish, Upload another, a new sign-in and Cancel after the bytes
+  were handed over replace it if it received workbook bytes, and so does an expired marker found
+  at a call or at `getMe`. The idle check (every 60 s and on `visibilitychange`) ends a worker
+  that received bytes. An ended worker starts again on demand: the next action asks to sign in
+  again, and the sign-in page's `getMe` starts a new one. A crash restarts it, and a pending call
+  answers 500 (`MSG_PDF_FAILED` for the PDF, `MSG_SERVER_ERROR` otherwise). A start that fails
+  or takes longer than 180 s answers 503 to the calls waiting for it: at the opening the page
+  shows "The workspace could not be prepared" with Try again, during an upload "Upload failed"
+  with the 503 text.
 - The PDF and email (spec 4.3, 6 rows 20-25): one Blob and one object URL per (epoch, pdfVersion),
   revoked at every reset; the download URL is revoked after 30 s. Email answers 501, and
-  `GET /api/auth/me` (and the sign-in answer) report `features.outlook_email: false`. `/api/health` answers 404 "Not found.".
+  `GET /api/auth/me` (and the sign-in answer) report `features.outlook_email: false`.
+  `/api/health` answers 404 "Not found.".
 - The differences from the server: design spec section 6.
 - The shared origin (spec 9.4): publish only trusted apps under the account, and never create a
   user-site repository named `easa-26.github.io` (its root could register a service worker that
   controls `/FMEA-Genco/`).
-- Publishing (spec 7.1, 7.2, 7.4): `.github/workflows/pages.yml` ("Publish browser edition")
-  publishes to `gh-pages` only after the tests, the parity check and the data guard pass. Old
-  program files are kept for 7 days.
+- Publishing (spec 7.1, 7.2, 7.4, 11.4): `.github/workflows/pages.yml` ("Publish browser
+  edition") publishes to `gh-pages` only after the tests, the parity check and the data guard
+  pass. Old program files are kept for 7 days. After the switch-over, re-run only runs on `main`:
+  re-running an older run of `feature/browser-edition` would publish its old build at `/try/`
+  again.
 
 ## 5. PDF (PDF owner)
 
@@ -1440,13 +1453,14 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
 
 ## Change log
 
-- **2026-12-19 — Browser edition on the public link.** (User request; the design is
+- **2026-12-20 — Browser edition on the public link.** (User request; the design is
   `docs/superpowers/specs/2026-12-15-browser-edition-design.md`.) The public site runs the whole
   app inside the visitor's browser (Pyodide in a Web Worker), with the same features, screens and
   server answers, and nothing stored.
   - 1: new files and folders (`api/upload_rules.py`, `api/report_rules.py`, `browser/dispatch.py`,
     `tools/pages/`, `.github/workflows/pages.yml`, `src/engine/`, `vite.pages.config.js`,
-    `src/styles/fonts.css`); the `.gitignore` sentence now names browser-edition outputs.
+    `src/styles/fonts.css`); the `.gitignore` sentence now names browser-edition outputs; the
+    `render.yaml` line now names the spare server copy.
   - 2: the moved names of `upload_rules` and `report_rules` (move only; re-exported under the same
     names) and `class BrowserEngine`.
   - 4.1: on the public site tabs are independent.
