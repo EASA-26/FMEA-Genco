@@ -2448,10 +2448,11 @@ def in_order(text: str, markers: Iterable[str]) -> bool:
     return _first_missing(text, markers) is None
 
 
-def test_workflow_triggers_only_main_and_feature_push():
+def test_workflow_triggers_only_main_push():
     text = workflow_text()
     assert text.count("\non:") == 1
-    assert "\non:\n  push:\n    branches:\n      - main\n      - feature/browser-edition\n\n" in text
+    assert "\non:\n  push:\n    branches:\n      - main\n\n" in text
+    assert "feature/browser-edition" not in text
     for trigger in ("pull_request", "workflow_dispatch", "schedule:", "workflow_run", "repository_dispatch"):
         assert trigger not in text, trigger
 
