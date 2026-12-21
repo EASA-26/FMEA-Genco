@@ -319,7 +319,23 @@ _TEXT_SUFFIXES = {
     ".py", ".js", ".jsx", ".ts", ".tsx", ".json", ".md", ".txt", ".yaml", ".yml",
     ".html", ".css", ".ini", ".toml", ".cfg", ".example", ".env",
 }
-_SKIPPED_DIRS = {"node_modules", "__pycache__", ".pytest_cache", ".git", ".venv", ".vite"}
+# dist-pages: the git-ignored Pages build, whose core bundle copies settings.py (note included).
+_SKIPPED_DIRS = {"node_modules", "__pycache__", ".pytest_cache", ".git", ".venv", ".vite", "dist-pages"}
+
+
+def _is_skipped(path: Path) -> bool:
+    return any(part in _SKIPPED_DIRS or part.startswith(".venv") for part in path.parts)
+
+
+def test_walk_skips_virtual_environment_folders():
+    for skipped in (
+        ".venv/x.py", ".venv-server/x.py", ".venv-browser/x.py",
+        ".venv-server/Lib/site-packages/x.py", "node_modules/x.js",
+        "frontend/dist-pages/engine/fmea-core-000000000000.json",
+    ):
+        assert _is_skipped(Path(skipped)), skipped
+    for kept in ("backend/settings.py", "venv-notes/a.md", "my.venv/a.md", "frontend/dist/index.html"):
+        assert not _is_skipped(Path(kept)), kept
 
 
 def _documented_dev_password() -> str:
@@ -339,7 +355,7 @@ def test_dev_password_appears_only_in_the_settings_note():
     }
     found = []
     for path in Path(PROJECT_ROOT).rglob("*"):
-        if any(part in _SKIPPED_DIRS for part in path.parts) or not path.is_file():
+        if _is_skipped(path.relative_to(PROJECT_ROOT)) or not path.is_file():
             continue
         if path.suffix.lower() not in _TEXT_SUFFIXES and path.name != ".env.example":
             continue

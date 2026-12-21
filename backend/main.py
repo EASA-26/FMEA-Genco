@@ -21,6 +21,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.api import routes_auth, routes_report
+from backend.api.report_rules import MSG_BAD_REQUEST_FORMAT, MSG_SERVER_ERROR
 from backend.api.services import ReportServices
 from backend.auth.passwords import is_password_hash
 from backend.auth.service import (
@@ -43,8 +44,6 @@ SECURITY_HEADERS = {
     "X-Frame-Options": "SAMEORIGIN",   # the PDF preview iframe is same-origin
 }
 
-MSG_SERVER_ERROR = "Something went wrong on the server. Please try again or contact support."
-MSG_BAD_REQUEST_FORMAT = "Some of the information sent was missing or not in the expected format."
 MSG_FRONTEND_MISSING = "The web interface is not available. Build the frontend (npm run build) and restart."
 MSG_REQUEST_TOO_LARGE = "This request is too large to process."
 MSG_NOT_LOCAL = "This app only answers on this computer's own address. Open it at {url}."

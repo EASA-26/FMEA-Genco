@@ -1,0 +1,12 @@
+[
+  {
+    "host": "content-autofill.googleapis.com",
+    "browser": "chrome",
+    "reason": "Chrome's own form-autofill service looks up the sign-in form fields; observed in a signed-in run, not made by the site"
+  },
+  {
+    "host": "edge.microsoft.com",
+    "browser": "msedge",
+    "reason": "Edge's own background service (autofill and sync checks) contacted after the sign-in form loads; observed in a signed-in run, not made by the site"
+  }
+]

@@ -495,7 +495,7 @@ Every worker start sets `epoch += 1`, `dirty = false` and `state = starting`. Ev
 | `getMe` while `stopped` or `failed` | Starts a new worker in the background and answers without waiting, so the engine loads while the sign-in page shows (D10, 4.4). |
 | An engine call while `stopped` or `failed` | Starts a new worker and waits for it. |
 | An engine call while `starting` | Waits for `ready`. |
-| Start-up fails: `{type: 'failed'}`, the worker's `error` event before `ready`, or no `ready` within `ENGINE_START_TIMEOUT_MS = 180000` of `new Worker` | `terminate()`, `state = failed`. Only the calls waiting for this start answer 503 (section 8). The next call starts a new worker (rows above), so Try again, a new upload or a new sign-in all retry. |
+| Start-up fails: `{type: 'failed'}`, `new Worker` throwing (the browser refuses the worker; no timer is set), the worker's `error` event before `ready`, or no `ready` within `ENGINE_START_TIMEOUT_MS = 180000` of `new Worker` | `terminate()`, `state = failed`. Only the calls waiting for this start answer 503 (section 8). The next call starts a new worker (rows above), so Try again, a new upload or a new sign-in all retry. |
 
 **Resets, crashes and leaving:**
 
@@ -648,7 +648,8 @@ loaded". A malformed hash string loads but never matches, as `verify_password` r
     units (`.length`).
   - Otherwise the password is always derived and checked, then the username is compared. A
     password that is not well-formed UTF-16 (`isWellFormed()` false) is a failure, as Python's
-    strict UTF-8 encoding makes it (`passwords.py:37`, `:87-90`).
+    strict UTF-8 encoding makes it (`passwords.py:37`, `:87-90`). Where `isWellFormed` is
+    missing (Chrome and Edge before 111, Firefox before 119), `/\p{Cs}/u` finds a lone surrogate.
   - The username must equal `admin` after trimming with the whitespace set of Python's
     `str.strip()`, which differs slightly from JS `trim()` (Render's `ADMIN_USERNAME`,
     `render.yaml:26-27`).
@@ -701,6 +702,9 @@ not a lock (9.1).
   answer, it answers 401.
 - Messages of any other shape are ignored, and so is an `at` in the future or older than
   60 minutes.
+- A tab that signed out, or heard `out`, also ignores an `at` that is not newer than that moment
+  plus `OUT_GRACE_MS = 400` (twice the ask wait): another tab sent it just before it heard the
+  `out`, and it must not sign this tab in again. A sign-in in this tab ends the rule.
 - Signing in in one tab never closes another tab's workbook (D4). On the server it did (section
   6, row 5).
 - In practice:
@@ -949,10 +953,13 @@ the suite has only ever run there. Steps, in order:
    checked.
 3. Python 3.14.6 (`render.yaml:18-19`). Make a **clean** virtual environment `.venv-server` (no
    globally installed packages, such as lxml), `pip install -r requirements-dev.txt`, and run
-   `python -m pytest -q`. All tests must pass.
+   `python -m pytest -q --durations=25 -o faulthandler_timeout=600`. All tests must pass. With `PYTHONUNBUFFERED: '1'` in the
+   `verify` job's `env`, the live log shows progress and the 25 slowest tests. A test over 10
+   minutes prints its stack, and each test step stops at 2 hours (`timeout-minutes: 120`) (Task 30
+   ruling, 2026-12-19).
 4. Make a second clean environment, `.venv-browser`: `requirements-dev.txt`, then
-   `pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0`. Run `python -m pytest -q`
-   again: the whole suite on the browser's library versions.
+   `pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0`. Run
+   `python -m pytest -q --durations=25 -o faulthandler_timeout=600` again: the whole suite on the browser's library versions.
 5. Node 24. `npm ci` in `frontend/` and in `tools/pages/e2e/`. In `tools/pages/e2e/`:
    `npx playwright install firefox` (Playwright's own Firefox build; Google Chrome and Microsoft
    Edge are preinstalled on `windows-latest`). Then `node --test "tools/pages/unit/*.test.mjs"`
@@ -993,7 +1000,7 @@ the suite has only ever run there. Steps, in order:
     `packageCacheDir` (the engine folder, which already holds every wheel), so it neither
     downloads nor writes anything. Outputs go to `<temp>/parity`.
 12. **End-to-end** (10.4): Playwright projects `chrome` (`channel: 'chrome'`), `msedge`
-    (`channel: 'msedge'`) and `firefox`, headed, against `tools/pages/serve_site.py` serving
+    (`channel: 'msedge'`), `firefox` and `firefox-pdf` (10.4; Task 30 ruling, 2026-12-19), headed, against `tools/pages/serve_site.py` serving
     `dist-pages` under the base path. Results, traces, downloads and logs go to `<temp>`.
 13. `python tools/pages/check_data_guard.py site frontend/dist-pages --files "<temp>/site-files.sha256"`.
     It also fails if the tree differs from the step 9 list, which proves that parity and e2e wrote
@@ -1485,7 +1492,8 @@ workbook is read on the PC and not on another machine.
 > 2. On GitHub, open the repository's **Settings → Secrets and variables → Actions → Variables**,
 >    edit `FMEA_PAGES_PASSWORD_HASH`, paste the new value and click **Update variable**.
 > 3. Open **Actions → Publish browser edition**, open the latest run on `main` and click
->    **Re-run all jobs**.
+>    **Re-run all jobs**. If GitHub no longer offers **Re-run all jobs** (a run can be re-run only
+>    within 30 days), push any small commit to `main` instead; that run publishes the new hash.
 >
 > The new password works about 10 minutes after the run finishes.
 >
@@ -1623,19 +1631,25 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   `/Length <n>` and dropping the `/CreationDate` and `/ModDate` values of the Info dictionary.
   Every stream must be byte-equal after decompression: content streams, embedded font subsets and
   images. The trailer `/ID` is not compared, since it is derived from the creation time.
-- **Integrity:** a copy of one wheel with one byte changed must make `loadPyodide` fail. A core
-  or assets JSON whose sha256 does not start with the 12 hex characters in its name must make
-  start-up fail.
+- **Integrity:** a core or assets JSON whose sha256 does not start with the 12 hex characters in
+  its name must make start-up fail. The wheel fingerprint check is not tested here: only in a
+  browser does Pyodide fetch each wheel with `fetch(url, {integrity})` built from the lock
+  file's sha256; under Node it reads the file without that check (Pyodide 314.0.8,
+  `node_getBinaryResponse`). End-to-end test 12 (10.4) proves it in all three browsers.
 - **Memory:** the wasm heap (`HEAP8.length`) after the large workbook's read and PDF is recorded,
-  and must be ≤ 1 GB once the budgets are approved (10.6).
+  and must be ≤ 1 GB and gates publishing (10.6).
 
 ### 10.4 End-to-end tests with Playwright (gating)
 
 **Setup** (`tools/pages/e2e/`):
 - Projects (D9): `chrome` (`channel: 'chrome'`, the Google Chrome preinstalled on
-  `windows-latest`), `msedge` (`channel: 'msedge'`) and `firefox` (Playwright's own Firefox build,
-  not release Firefox). After `npm ci`, `npx playwright install firefox` runs (7.1); Chrome and
-  Edge are not downloaded. All run **headed**, so each browser's built-in PDF viewer is active.
+  `windows-latest`), `msedge` (`channel: 'msedge'`), and `firefox` and `firefox-pdf` (both
+  Playwright's own Firefox build, not release Firefox; they differ only in the PDF preference
+  below). After `npm ci`, `npx playwright install firefox` runs (7.1); Chrome and Edge are not
+  downloaded. All run **headed**, so the built-in PDF viewers of Chrome, Edge and `firefox-pdf`
+  are active. `chrome` and `msedge` run every test, `firefox` every test except 13, and
+  `firefox-pdf` only the positive control and test 13: 43 tests (14, 14, 13 and 2; Task 30
+  ruling, 2026-12-19).
 - `workers: 1`, so each test reads only the log lines written since it started. `trace`,
   `screenshot` and `video` are `off`, the reporter is `list`, and `outputDir` is under `<temp>` in
   CI (the ignored `tools/pages/e2e/test-results/` on the PC, 7.2); downloads are saved with
@@ -1650,10 +1664,19 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
   header (like Pages), and logs every request into `<temp>`. Paths listed in its
   `--faults <file>` answer 404 with `Cache-Control: no-store`, so a browser never keeps the
   injected 404 (test 8).
+  A faults line `corrupt <name>` instead serves that file with status 200, the byte at offset 10
+  XORed with `0xff` (in a wheel, part of its first file's modification time, which unpacking
+  never reads; a file of 10 bytes or fewer is served unchanged), its usual MIME type and
+  `Cache-Control: no-store` (test 12).
 - Each browser is launched with a proxy: `server` is `tools/pages/e2e/logging_proxy.py`, which
   refuses and logs every request, and `bypass` is `'127.0.0.1,localhost'`. Firefox also gets the
   preference `network.proxy.allow_hijacking_localhost: false`, so its loopback requests never go
-  through the proxy.
+  through the proxy. A default Firefox shows a PDF in a tab and still saves downloads, but
+  Playwright's Firefox build does only one at a time: it forces PDFs into downloads
+  (`pdfjs.disabled: true`), and with its viewer on it opens a downloaded PDF in the viewer, so
+  Playwright sees no download. So each behaviour is tested with the setting that makes it
+  observable: `firefox` keeps the build default, which the download tests need, and
+  `firefox-pdf` also gets `pdfjs.disabled: false`, for test 13 (Task 30 ruling, 2026-12-19).
 - **Positive control**, first in each project: a blank page (`about:blank`, no CSP) fetches
   `http://fmea-leak-check.invalid/`, which must appear in the proxy log. This proves the proxy is
   in use in that browser.
@@ -1662,7 +1685,8 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
     `DELETE`. This is the decisive check;
   - the **proxy log** holds only hosts on that browser's documented background list
     (`tools/pages/e2e/background-hosts.json`, one entry per host with its browser and reason,
-    such as the browser's own safe-browsing lookups on a download);
+    such as the browser's own safe-browsing lookups on a download; `firefox-pdf` uses exactly
+    Firefox's entries);
   - **no CSP violation** was reported. Violations are collected from a page
     `securitypolicyviolation` listener, from the engine's forwarded `{type: 'csp'}` messages
     (console text `[fmea-engine] CSP blocked`), and from console messages.
@@ -1681,7 +1705,6 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
    - upload, with the progress panel showing;
    - report and data checks;
    - Preview: the frame `src` is `blob:…#toolbar=0&navpanes=0`, and it loads;
-   - "Open in new tab": the popup's URL is that blob URL and it shows the PDF, with no error page;
    - Download: the saved name equals `report.pdf_filename`, and the bytes pass the 10.3 PDF
      comparison against the native PDF;
    - mail-app path: the `mailto:` href (captured by an init script) has the recipients, subject
@@ -1689,8 +1712,10 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
    - Finish → "Report complete" → start again.
 3. **Edge workbook:** Accept one, Accept all, Undo; Preview blocked, then allowed, then blocked
    again.
-4. **Remove and Cancel.** Cancel during "Reading sheets…" returns to an empty card; an immediate
-   re-upload succeeds. Remove, then upload again, succeeds.
+4. **Remove and Cancel.** Cancel during "Reading sheets…" of the large workbook (10.3), which
+   reads long enough to click Cancel in every browser, returns to an empty card; an immediate
+   re-upload of the sample succeeds. Remove, then upload again, succeeds (Task 30 ruling,
+   2026-12-19).
 5. **Idle.** `page.clock` is installed before the page loads. After the upload, the test
    fast-forwards 61 minutes. The 60-second check resets the engine (the engine worker closes),
    and the report stays on screen. The next action (Preview) returns to sign-in with "Session
@@ -1724,6 +1749,14 @@ generates. Its outputs go to `--out`, a new temporary folder by default (`<temp>
     - `navigator.serviceWorker.getRegistrations()` is empty.
 
     After sign-out, `sessionStorage` is empty as well.
+12. **Changed engine file.** With the faults line `corrupt <reportlab wheel>` (its file name
+    from the site's `fmea-lock.json`), the site log shows that wheel served with 200, the
+    workspace shows "The workspace could not be prepared", and **Try again** shows it again.
+    Once the line is removed, **Try again** opens the workspace and an upload works.
+13. **Open in new tab**, sample workbook, in `chrome`, `msedge` and `firefox-pdf` (not `firefox`;
+    Task 30 ruling, 2026-12-19):
+    - upload; Preview: the frame `src` is `blob:…#toolbar=0&navpanes=0`, and it loads;
+    - "Open in new tab": the popup's URL is that blob URL and it shows the PDF, with no error page.
 
 **Unit tests (gating):** `node --test "tools/pages/unit/*.test.mjs"` (on Node 24 a folder argument
 fails), with no dependency. They import `createBrowserServer` and `createEngineHost` (4.2, 4.3)
@@ -1745,7 +1778,9 @@ tests cover:
     one tab never resets another tab's engine (D4);
   - activity sends at most one `at` a minute per tab;
   - `out` removes every other tab's marker and resets its engine, so its next call gets 401;
-  - a message of any other shape, and an `at` in the future or older than 60 minutes, is ignored.
+  - a message of any other shape, and an `at` in the future or older than 60 minutes, is ignored;
+  - after a sign-out, in the tab that signed out and in a tab that heard `out`, an `at` up to
+    400 ms newer than that moment is ignored and a later one is adopted.
 - **Idle check:** `checkIdle()` with a marker older than 60 minutes, and no newer `at` from another
   tab, removes the marker and resets a `dirty` engine, with no call; the next call gets 401. The
   60-second timer and the `visibilitychange` hook live in `client.js` and are covered by e2e
@@ -1802,23 +1837,22 @@ On the PC, in Chrome and in Edge, with a real workbook that stays on the PC:
 
 Screenshots, saved network logs and the downloaded PDF are kept outside the project folder.
 
-Record the timings of 10.6. **Proposed (item 13e):** if any manual budget is missed, work stops,
-the result is reported, and the root is not switched over (11.4) until the budget is met.
+Record the timings of 10.6. The timings are reported to the user next to the budgets of 10.6;
+they do not gate the switch-over (item 13e, decided 2026-12-18: memory only).
 
-### 10.6 Performance budgets (proposed, item 13e)
+### 10.6 Performance budgets (item 13e: memory only)
 
-These budgets are new; the spec proposes them for the user's approval. Once approved, the manual
-budgets apply to 10.5 and the heap limit gates publishing as part of the parity check (10.3). If
-the user declines, every figure is only recorded and reported, and nothing gates on it. Either
-way, 300 s is the large workbook's test timeout in CI.
+Decided 2026-12-18: the heap limit gates publishing as part of the parity check (10.3); the
+manual budgets are recorded and reported only, and nothing else gates on them. 300 s stays the
+large workbook's CI test timeout.
 
-| Measure | Budget (manual, on the PC and company network) | CI (recorded in the job summary; only the heap gates, once approved) |
+| Measure | Budget (manual, on the PC and company network) | CI (recorded in the job summary; only the heap gates) |
 |---|---|---|
 | First visit, empty cache: opening the link to the Upload area ready (after sign-in) | ≤ 60 s | — |
 | Repeat visit, warm cache: same span | ≤ 15 s | Engine ready ≤ 20 s |
 | Real workbook: "Reading sheets…" | ≤ 10 s | Sample ≤ 3 s; large ≤ 60 s |
 | PDF preview ready | ≤ 15 s | Sample ≤ 10 s; large ≤ 300 s (test timeout) |
-| Memory | Tab ≤ 1 GB in the browser's task manager after preview | wasm heap ≤ 1 GB for the large workbook (gating once approved) |
+| Memory | Tab ≤ 1 GB in the browser's task manager after preview | wasm heap ≤ 1 GB for the large workbook (gates publishing) |
 
 ---
 
@@ -1870,18 +1904,21 @@ way, 300 s is the large workbook's test timeout in CI.
 ### 11.3 User acceptance
 
 10.5 on `https://easa-26.github.io/FMEA-Genco/try/` in Chrome and Edge, with a real workbook that
-stays on the PC. The timings are recorded against the budgets of 10.6, which are **proposed**
-(item 13e). If the user approves them, a missed budget stops the switch-over until the budget is
-met (10.5). Otherwise the timings are reported and the user decides.
+stays on the PC. The timings are recorded against the budgets of 10.6, reported, and the user decides
+(item 13e: memory only).
 
 ### 11.4 Switch-over
 
-1. With the user's approval (and, if item 13e is approved, with every budget met, 11.3), merge
+1. With the user's approval (the timings are reported and the user decides, 11.3; item 13e: memory only), merge
    `feature/browser-edition` into `main` (no fast-forward). The `/try/` trigger is removed in
    the same merge.
 2. The push runs the workflow. `publish` replaces the root forwarder with the app and deletes
    `try/`.
 3. Check `https://easa-26.github.io/FMEA-Genco/` (allow about 10 minutes for caches).
+
+From the switch-over on, re-run only runs on `main`. Re-running an older run of
+`feature/browser-edition` (one stays re-runnable for 30 days) would publish its old build at
+`/try/` again: the guard accepts a root site plus `try/`.
 
 This merge also ships the README public-site section (9.6), the README's first lines
 (`README.md:3-5`: the clause about the first visit taking up to a minute "while it wakes up" is
@@ -1902,7 +1939,9 @@ Once the user is satisfied:
 
 **While Render still exists** (full rollback to the forwarder):
 1. GitHub → **Actions → Publish browser edition → ⋯ → Disable workflow**, so later pushes do not
-   republish.
+   republish, and cancel any queued or running "Publish browser edition" run (open it →
+   **Cancel workflow**): disabling does not stop a run that has already started, and its publish
+   could land after the rollback.
 2. With the user's approval, one commit on `gh-pages` restores `index.html` and `404.html` from
    `eb05aa5` and removes the app files. Visitors reach Render again within about 10 minutes.
    - Make it in a temporary worktree outside the project folder:
@@ -1918,9 +1957,9 @@ Once the user is satisfied:
    - Remove the worktree afterwards: `git worktree remove <temp folder>`.
 
 **After Render is gone** (version rollback):
+- revert the bad commit on `main`, which publishes normally, **or**
 - **Actions →** the last good run on `main` → **Re-run all jobs** (it rebuilds and republishes
-  that commit), **or**
-- revert the bad commit on `main`, which publishes normally.
+  that commit). GitHub re-runs a run only within 30 days of it; for an older run, revert.
 
 ---
 
@@ -1936,14 +1975,14 @@ Once the user is satisfied:
 2. **First-visit download (about 12.4 MB compressed) and start-up on the company network.**
    - Risk: Edge's enhanced security mode turns off the JIT for unfamiliar sites, and WebAssembly
      can then be far slower or fail.
-   - Mitigation: the engine starts during sign-in; the proposed budgets in 10.6 (item 13e); a
+   - Mitigation: the engine starts during sign-in; the budgets in 10.6 (item 13e: memory only; timings reported only); a
      README note telling users to check that mode (9.6). A per-site exception is a
      browser setting, outside this design.
 3. **Large or unusual workbooks: time and memory; a single-threaded worker.**
    - Risk: a long PDF build delays an Accept/Undo started meanwhile (the server ran these in
      parallel).
    - Mitigation: Cancel, Remove and new uploads replace a worker that holds a workbook (4.2); the
-     crash path (section 8); the large-workbook parity run and the proposed heap budget (10.6);
+     crash path (section 8); the large-workbook parity run and the heap budget (gates publishing) (10.6);
      an idle tab releases its engine after 60 minutes (9.2).
 4. **Library version drift.**
    - Risk: the browser runs pydantic 2.12.5 and Pillow 12.2.0; the server pins 2.13.4 and 12.3.0.
@@ -2030,6 +2069,7 @@ build-specific. Items d and e are recommended, but each applies only after the u
   CI limit of 1 GB of WebAssembly heap for the large workbook that stops a publish (10.3).
   **Recommended: yes.** Without it, the timings and the heap size are recorded for information
   only, and the switch-over follows the user's acceptance test (11.3).
+  Decided 2026-12-18: memory only — the heap limit gates publishing; the manual budgets are reported only.
 
 ---
 

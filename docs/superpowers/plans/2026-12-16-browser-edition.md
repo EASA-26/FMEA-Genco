@@ -82,8 +82,8 @@ PDF never leave the PC and are never stored.
   no wording changes.
 - **Conditional work.** 13d is T03, plus T04 Step 5 (install) and T34 Step 10 (refresh), which
   run only when T03 was done. 13e is T29. Each starts
-  with its own "Ask the user" step. Without 13e every timing and the heap size are recorded and
-  reported only (T30 reports the CI figures, T32 the manual ones).
+  with its own "Ask the user" step. With 13e memory only (user, 2026-12-18), the 1 GiB heap limit gates publishing (T29) and the manual budgets never gate:
+  every timing is recorded and reported only (T30 reports the CI figures, T32 the manual ones).
 - **Server builds (D12).** `frontend/vite.config.js` stays unchanged (the same blob as at
   `fcebf11`, checked by T19). Browser-edition code
   sits only behind `import.meta.env.MODE === 'pages'` or in files reached by a dynamic import from
@@ -2998,7 +2998,7 @@ Step 5 runs in PowerShell and starts with `Set-Location "<worktree>"`.
 
 ## Phase 7 — Parity and end-to-end tests
 
-Delivers the parity harness (native outputs, the Pyodide run under Node, the comparison) and the Playwright end-to-end tests 1–11 with the local Pages server and the logging proxy.
+Delivers the parity harness (native outputs, the Pyodide run under Node, the comparison) and the Playwright end-to-end tests 1–12 with the local Pages server and the logging proxy.
 Done when `compare.py all` prints `Parity: OK` and the e2e tests pass in Chrome and Edge (locally if the Playwright download was approved, otherwise only on GitHub in Phase 8), and every writing tool refuses an unignored output path inside the work tree.
 
 ### Task 23: Parity harness, native side: make_large_workbook, native_outputs, compare
@@ -3142,8 +3142,10 @@ Spec 10.3 (Files, Inputs, Fixtures, Comparisons), 10.6 (recorded figures),
     (`report <case>: differs in <top-level keys>`); `<case>.pdf` on both sides or on neither
     (`pdf <case>: only one side`), compared with `compare_pdfs` (lines prefixed `pdf <case>: `);
     each fixture PDF (`pdf fixture-<f>: `); the two `dispatch-edge.json`; `pyodide/integrity.json`
-    exactly `{"wheel_tamper_failed": true, "core_name_mismatch_failed": true}`
-    (`integrity: <key> is not true`). A missing file is `missing: <relpath>`. Then it prints
+    exactly `{"core_name_mismatch_failed": true}` (anything else, including extra keys, a
+    non-object or unparsable text, gives the one line
+    `integrity: pyodide/integrity.json must be {"core_name_mismatch_failed": true}`; never a
+    traceback; Ruling W1 (2026-12-18)). A missing file is `missing: <relpath>`. Then it prints
     `summary(out)`. Last line `Parity: OK`, or `Parity: <n> problem(s).` with exit 1.
   - `pdf A B`: the `compare_pdfs` lines, then the same last line and exit code.
   - `summary`: header `| Measure | Recorded | CI budget |`, then `|---|---|---|`, then rows
@@ -3178,9 +3180,9 @@ Spec 10.3 (Files, Inputs, Fixtures, Comparisons), 10.6 (recorded figures),
   `git check-ignore -q` confirms it is ignored; every path given to Pyodide uses forward
   slashes). Writes `<out>/pyodide/<case>.json`, `<out>/pyodide/<case>.pdf`,
   `<out>/pyodide/fixture-<fixture>.pdf`, `<out>/pyodide/dispatch-edge.json`,
-  `<out>/pyodide/integrity.json` = `{"wheel_tamper_failed": true, "core_name_mismatch_failed": true}`
-  (a copy of the engine folder under `<out>/tamper/` with one byte of one wheel changed must
-  make `loadPyodide` fail; a core JSON copy under a wrong name must fail `checkNamedDigest`),
+  `<out>/pyodide/integrity.json` = `{"core_name_mismatch_failed": true}`
+  (a core JSON copy under a wrong name in `<out>/tamper/` must fail `checkNamedDigest`; the
+  wheel fingerprint is proven by e2e test 12 in real browsers, Ruling W1 (2026-12-18)),
   `<out>/pyodide/metrics.json` =
   `{"engine_ready_ms": n, "cases": {"<case>": {"read_ms": n, "pdf_ms": n}}, "heap_bytes_large": n}`
   (`HEAP8.length` after the large workbook's read and PDF); per-case timeout 300000 ms.
@@ -3236,12 +3238,11 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
   7. Fixtures: for each of T23 `FIXTURES`, read `<out>/fixtures/<f>.json` as text and run the
      pinned call with `pyodide.runPython` (the text passed in through `{globals}`); write
      `fixture-<f>.pdf` from the returned bytes (`toJs()`, then `destroy()`).
-  8. Integrity: copy the engine folder to `<out>/tamper/<folder name>/`; in the copy, XOR with
-     `0xff` the byte at `Math.floor(size / 2)` of the largest `.whl`; `loadPyodide` with the same
-     options from the copy must reject → `wheel_tamper_failed: true` (a resolve gives `false`).
-     Copy the core JSON bytes as `<out>/tamper/fmea-core-<x>.json`, where `<x>` is its real
+  8. Integrity: no wheel-tamper step (Pyodide under Node does not check wheel fingerprints; e2e
+     test 12 proves it in browsers, Ruling W1 (2026-12-18)). Copy the core JSON bytes as `<out>/tamper/fmea-core-<x>.json`, where `<x>` is its real
      12 hex with the first character changed (`'0'` → `'1'`, else `'0'`);
-     `checkNamedDigest` on that name must throw → `core_name_mismatch_failed: true`.
+     `checkNamedDigest` on that name must throw → `core_name_mismatch_failed: true`
+     (`false` when it did not throw); `integrity.json` holds exactly that one key.
   9. Write `metrics.json` (integers, keys as in Interfaces; `cases` holds every case run).
      Print only case names and timings, never file contents. Last line:
      `Pyodide outputs written to <out>/pyodide`; exit 0. `compare.py` gives the verdict.
@@ -3264,9 +3265,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
   6. `python tools/pages/parity/compare.py all --out <scratch>/parity`
 
   Expected: the T23 summary table, then the last line `Parity: OK`; `<scratch>/parity/pyodide/integrity.json`
-  holds both keys `true`. If `wheel_tamper_failed` is `false` (Pyodide under Node did not
-  check the wheel), stop and report: spec 10.3's integrity claim does not hold, and the user
-  decides. A report, dispatch or PDF difference is a real parity bug: find it with
+  holds exactly `{"core_name_mismatch_failed": true}`. A report, dispatch or PDF difference is a real parity bug: find it with
   superpowers:systematic-debugging; never loosen a `compare.py` rule. Keep `<scratch>/core`,
   `<scratch>/meta` and `frontend/dist-pages` for T25.
 
@@ -3300,6 +3299,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     (others 405); outside the base 404; a folder serves its `index.html`; the faults file is
     re-read on every request, a line matches when the path ends with `/` + line → 404 with
     `Cache-Control: no-store`; log one JSON line per request `{"method", "path", "status"}`.
+    A line `corrupt <name>` serves that file with 200 and `no-store`, the byte at offset 10 XORed with `0xff` (Ruling W1; Ruling T27-b (2026-12-18): the corrupt fault changes offset 10).
   - `logging_proxy.make_proxy(port: int, log: Path) -> ThreadingHTTPServer`; CLI
     `python tools/pages/e2e/logging_proxy.py --port 8766 --log FILE`; every request (CONNECT
     or absolute URI) answered 403 and logged `{"method", "host"}`.
@@ -3311,7 +3311,9 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     `testDir: 'tests'`, `globalSetup: './tests/global-setup.js'`, `workers: 1`,
     `reporter: 'list'`, `outputDir: FMEA_E2E_OUTPUT`, `use: {headless: false, trace: 'off', screenshot: 'off', video: 'off', acceptDownloads: true, baseURL: 'http://127.0.0.1:8765' + base, proxy: {server: 'http://127.0.0.1:8766', bypass: '127.0.0.1,localhost'}}`;
     projects `chrome` (`channel: 'chrome'`), `msedge` (`channel: 'msedge'`), `firefox`
-    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false}`); `webServer` starts
+    (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false}`, `testIgnore` test 13)
+    and `firefox-pdf` (`firefoxUserPrefs: {'network.proxy.allow_hijacking_localhost': false, 'pdfjs.disabled': false}`,
+    `testMatch` tests 00 and 13 only; Task 30 ruling, 2026-12-19, spec 10.4); `webServer` starts
     both servers with logs and `faults.txt` in `FMEA_E2E_LOG_DIR`.
   - `tests/fixtures.js` exports `test` (auto fixture: log offsets at start; at the end the three
     checks of spec 10.4), `expect`, `markerKey` (`fmea-genco.signin` or `fmea-genco-try.signin`
@@ -3319,7 +3321,7 @@ Uses the engine files T10 downloaded into `<scratch>/engine-cache`. Spec 10.3, 4
     `uploadWorkbook(page, caseName)`, `engineWorker(page)` (the worker whose `self.name` is
     `fmea-engine`), `setFaults(lines)`, `expectViolations(pattern)` (test 9 only),
     `SITE_PATH_RE` (allowlisted GET paths under the base).
-  - `tests/global-setup.js`: runs `FMEA_PYTHON tools/pages/parity/native_outputs.py --out <FMEA_E2E_LOG_DIR>/native --only sample,edge`.
+  - `tests/global-setup.js`: runs `FMEA_PYTHON tools/pages/parity/native_outputs.py --out <FMEA_E2E_LOG_DIR>/native --only sample,edge,large` (large since the Task 30 ruling, 2026-12-19, for test 04).
   - `background-hosts.json`: `[{"host", "browser", "reason"}]`, starts as `[]`; entries only
     from observed runs, each with a reason.
   - `tests/00-positive-control.spec.js`: on `about:blank`, `fetch('http://fmea-leak-check.invalid/')`
@@ -3440,8 +3442,9 @@ One approved npm and browser download. Spec 10.4 (Setup), 7.1 step 12,
     `use`, it waits 500 ms, writes an empty faults file, and checks the lines past the offsets:
     (1) every site line has `method === 'GET'` and a path matching `SITE_PATH_RE`; (2) every proxy
     `host` is `fmea-leak-check.invalid` or in `background-hosts.json` for
-    `testInfo.project.name`; (3) no collected violation, except those matching the
-    `expectViolations` pattern; when that pattern was set, at least one violation matches it.
+    `testInfo.project.name` (`firefox` for `firefox-pdf`, Task 30 ruling, 2026-12-19); (3) no
+    collected violation, except those matching the `expectViolations` pattern; when that pattern
+    was set, at least one violation matches it.
   - `background-hosts.json`: `[]`.
   - `tests/00-positive-control.spec.js`: `positive control: the proxy sees a request from a page without CSP`:
     `page.goto('about:blank')`; `page.evaluate` of the fetch with its rejection caught;
@@ -3453,9 +3456,10 @@ One approved npm and browser download. Spec 10.4 (Setup), 7.1 step 12,
   `tools/pages/e2e/` with `FMEA_PAGES_BASE=/FMEA-Genco/try/` and
   `FMEA_TEST_PASSWORD_FILE=<scratch>/meta/gate-test-password.txt`:
   `npx playwright test tests/00-positive-control.spec.js`. Expected: `3 passed` (chrome, msedge,
-  firefox). If Chrome is not installed, run with `--project=msedge --project=firefox` and report
-  it. If the control fails (a company policy can override a browser's proxy setting), stop and
-  report: e2e then runs only in CI. A browser's own background host in the proxy log goes into
+  firefox; `4 passed` with `firefox-pdf`, added by the Task 30 ruling, 2026-12-19). If Chrome
+  is not installed, run with `--project=msedge --project=firefox --project=firefox-pdf` (firefox-pdf since the Task 30 ruling, 2026-12-19) and report it. If the control
+  fails (a company policy can override a browser's proxy setting), stop and report: e2e then
+  runs only in CI. A browser's own background host in the proxy log goes into
   `background-hosts.json` with its browser and reason; any other host: stop and report.
 
 - [ ] **Step 11: Prove the end checks can fail** (local runs only). Add
@@ -3572,7 +3576,8 @@ Shared facts for every step:
 - [ ] **Step 7: Run the tests** (skip after T25's lock-file-only answer: they first run in CI,
   T30). From `tools/pages/e2e/`, with the site and environment of T25 Step 10:
   `npx playwright test`. Expected: `21 passed` (tests 0–6 in chrome, msedge and firefox;
-  `14 passed` with the projects T25 Step 10 used when Chrome is missing). These tests check
+  `14 passed` with the projects T25 Step 10 used when Chrome is missing; one more with
+  `firefox-pdf`, which runs only tests 0 and 13, Task 30 ruling, 2026-12-19). These tests check
   behaviour built in T13–T17, so they should pass at once. A failure is a defect: find it with
   superpowers:systematic-debugging and fix the code, never an end check, `SITE_PATH_RE` or a
   timeout of the spec. A fix in `frontend/src/**` or `frontend/index.html` follows the rebuild
@@ -3662,10 +3667,12 @@ and the shared facts of Task 26 apply here too.
 
 - [ ] **Step 6: Run the whole e2e suite** (skip after T25's lock-file-only answer: it first runs
   in CI, T30). From `tools/pages/e2e/`, with the site and environment of T25 Step 10:
-  `npx playwright test`. Expected: `36 passed` (tests 0–11 in three projects; `24 passed` with
-  two). Failures are handled as in Task 26 Step 7. Test 9 in particular: a missing violation in
-  any browser means the CSP does not reach the worker there; stop and report (spec 12 item 7),
-  the user decides.
+  `npx playwright test`. Expected: `39 passed` (tests 0–12 in three projects; `24 passed` with
+  two). Since the Task 30 ruling (2026-12-19) the suite is tests 0–13 in four projects:
+  `43 passed` (14 in `chrome`, 14 in `msedge`, 13 in `firefox`, which skips 13, and 2 in
+  `firefox-pdf`, which runs only 0 and 13; `29 passed` without `chrome`). Failures are handled
+  as in Task 26 Step 7. Test 9 in particular: a missing violation in any browser means the CSP
+  does not reach the worker there; stop and report (spec 12 item 7), the user decides.
 
 - [ ] **Step 7: Run the Python suite.** `python -m pytest backend/tests -q`. Expected: all pass
   (T01's guard test also checks the new spec files).
@@ -3675,7 +3682,7 @@ and the shared facts of Task 26 apply here too.
 
 ## Phase 8 — Workflow and the first CI run
 
-Delivers `.github/workflows/pages.yml`, the item 13e gates only if the user said yes, and the first approved push of `feature/browser-edition`.
+Delivers `.github/workflows/pages.yml`, the item 13e heap gate (13e memory only: the manual budgets never gate), and the first approved push of `feature/browser-edition`.
 Done when the `verify` job is green and the `publish` job stops on purpose with "Not published: FMEA_PAGES_PASSWORD_HASH is not set", with `gh-pages` unchanged, and the CI timings and heap size have been reported to the user next to their spec 10.6 figures.
 
 ### Task 28: Workflow: .github/workflows/pages.yml
@@ -3860,6 +3867,7 @@ Done when the `verify` job is green and the `publish` job stops on purpose with 
   — `ci(pages): verify and publish workflow for the browser edition`.
 
 ### Task 29: Performance budgets as gates (item 13e)
+User decision 13e (2026-12-18): memory only — see Ruling in Step 7.
 **Conditional on item 13e — do this task only if the user has said yes.**
 
 **Files:**
@@ -3872,8 +3880,7 @@ Done when the `verify` job is green and the `publish` job stops on purpose with 
   (`{"engine_ready_ms": n, "cases": {...}, "heap_bytes_large": n}`); T28 `expand`, `job_text`;
   T01 `REPO_ROOT`, `load_tool`.
 - Produces: `compare.py all --heap-gate`: exits 1 with `Heap budget missed: <n> bytes > 1 GiB`
-  when `heap_bytes_large > HEAP_LIMIT_BYTES`. The manual budget gate is applied by T32 and T34
-  ("if T29 was done").
+  when `heap_bytes_large > HEAP_LIMIT_BYTES`. 13e memory only: the manual budgets of spec 10.6 never gate; T32 reports them and T34 does not wait on them.
 - Produces: `heap_gate(metrics: dict) -> str | None` in `tools/pages/parity/compare.py`.
 
 - [ ] **Step 1: Ask the user** — "Item 13e: should the performance budgets become gates? If yes:
@@ -3935,13 +3942,12 @@ Done when the `verify` job is green and the `publish` job stops on purpose with 
   The Step 3 command: `3 passed`. Then `python -m pytest backend/tests -q`: all pass.
 
 - [ ] **Step 6: Commit:** `tools/pages/parity/compare.py .github/workflows/pages.yml backend/tests/test_pages_tools.py`
-  — `ci(pages): heap budget gates publishing (item 13e)`.
+  — `ci(pages): heap budget gates publishing (item 13e: memory only)`.
 
-- [ ] **Step 7: Record the manual gate.** This commit is the record that item 13e is yes:
-  `git -C <worktree> log --oneline --grep "(item 13e)"` prints one line, which is how T32 and T34
-  know that a missed manual budget stops the switch-over (spec 10.5, 11.3, 11.4). Tell the user:
-  "Done. From now on a publish stops if the large test workbook needs more than 1 GB, and the
-  public link is switched over only when every timing you measure meets its budget."
+- [ ] **Step 7: Ruling (item 13e: memory only).** The commit "(item 13e: memory only)" records
+  that the heap gate is on and the manual budgets never gate (spec 10.5, 11.3, 11.4). Tell the
+  user: "Done. From now on a publish stops if the large test workbook needs more than 1 GB of
+  memory. The timings you measure are reported to you and do not block the switch-over."
 
 ### Task 30: First push and a green verify job
 
@@ -4133,11 +4139,11 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
 **Files:**
 - None in the repository. The user keeps screenshots, saved network logs and the downloaded PDF
   in a folder outside the project folder (spec 10.5). Runs: the user's PC, in Chrome and Edge,
-  with a real workbook that stays on the PC. The budgets gate only if T29 was done.
+  with a real workbook that stays on the PC. The manual budgets never gate (13e memory only).
 
 **Interfaces:**
-- Consumes: T31 (the live `/try/` copy and the site password the user made); T29, if it was done
-  (then the manual budgets of spec 10.6 gate the switch-over).
+- Consumes: T31 (the live `/try/` copy and the site password the user made); T29 (13e memory only:
+  the manual budgets of spec 10.6 never gate the switch-over).
 - Produces: the user's acceptance result for Chrome and Edge, and the five measured figures for
   each browser, reported in chat. T34 starts only after this result.
 
@@ -4150,7 +4156,7 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
     10. press F12, open Network and reload: the list shows the engine files (under `engine/`)
     loading in this browser. Every address in it starts with https://easa-26.github.io/ (or
     with blob: and then that address), and every method is GET.
-  - Please time these with a stopwatch (the limits are the proposed budgets):
+  - Please time these with a stopwatch (the limits are the budgets; they are reported to you and do not block anything):
     - first visit, empty cache: close every Incognito (Chrome) or InPrivate (Edge) window, then
       open a new one, open the link and sign in at once. Time from pressing Enter until the Upload area is ready.
       The limit is 60 s;
@@ -4177,12 +4183,11 @@ Done when the public link serves the browser edition, `/try/` is gone, and every
   Then repeat T31 Step 6 and Step 8 on the new run, and ask the user to repeat the failed steps
   (Step 2 again). If the fix would need `'unsafe-eval'` or a looser CSP, stop: the user decides.
 - [ ] **Step 4: Apply or report the budgets.**
-  - If T29 was done and any figure misses its limit in either browser: stop, and report which
-    figure missed and by how much. Do not start T34 until a new measurement meets every limit
-    (spec 10.5, 11.3).
-  - If T29 was not done: report each figure next to its limit, in a table per browser. The user
+  - The manual budgets never gate (13e memory only), so a missed limit does not stop T34 by
+    itself: report which figure missed and by how much.
+  - Report each figure next to its limit, in a table per browser. The user
     decides whether to go on (spec 11.3).
-  - Either way, if Edge start-up is much slower than Chrome, mention Edge's enhanced security
+  - If Edge start-up is much slower than Chrome, mention Edge's enhanced security
     mode (spec 9.6).
 - [ ] **Step 5: Record the outcome in chat:** accepted, or not, per browser, with the figures. No
   file is written and nothing is committed in this task.
@@ -4345,8 +4350,8 @@ Spec: 9.6, 11.4 (README first lines), 14 (README and CONTRACT items), D8.
 Runs: `<worktree>` (trigger removal, merge of `main`, tests), then `<project>` on `main` (merge
 and push only), then GitHub. Spec: 11.4, 7.4 ("At switch-over"), D7, D8.
 
-- [ ] **Step 1: Ask the user** (only after T32 passed in both browsers and T33 is committed; if
-  T29 was done, only when every manual budget was met) — "Acceptance passed. May I switch the
+- [ ] **Step 1: Ask the user** (only after T32 passed in both browsers and T33 is committed; 13e
+  memory only: the manual budgets never gate) — "Acceptance passed. May I switch the
   public link to the browser edition now? I merge feature/browser-edition into main; GitHub then
   publishes the app at https://easa-26.github.io/FMEA-Genco/ and removes the /try/ copy. Render
   stays as a spare until you decide to switch it off." Stop until they answer.

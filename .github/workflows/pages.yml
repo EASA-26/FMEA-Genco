@@ -1,0 +1,189 @@
+# Browser edition on GitHub Pages (spec 7.1). verify tests the exact tree to publish; publish
+# writes it to gh-pages. A push to main publishes the root; any other listed branch, /try/.
+name: Publish browser edition
+
+on:
+  push:
+    branches:
+      - main
+
+concurrency:
+  group: fmea-pages
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      PYTHONUNBUFFERED: '1'
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.6'
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Data guard over the push
+        run: |
+          python tools/pages/check_data_guard.py git --range ${{ github.event.before }}..${{ github.sha }}
+      - name: Tests on the server pins
+        timeout-minutes: 120
+        run: |
+          python -m venv .venv-server
+          .venv-server/Scripts/python.exe -m pip install -r requirements-dev.txt
+          .venv-server/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600
+      - name: Tests on the browser's library versions
+        timeout-minutes: 120
+        run: |
+          python -m venv .venv-browser
+          .venv-browser/Scripts/python.exe -m pip install -r requirements-dev.txt
+          .venv-browser/Scripts/python.exe -m pip install pydantic==2.12.5 pydantic-core==2.41.5 pillow==12.2.0
+          .venv-browser/Scripts/python.exe -m pytest -q --durations=25 -o faulthandler_timeout=600
+      - name: Use .venv-server for the tools
+        # Every later python is .venv-server's: the native parity outputs come from it (spec 7.1 step 11).
+        run: |
+          echo "${{ github.workspace }}\.venv-server\Scripts" >> "$GITHUB_PATH"
+      - name: Frontend packages
+        working-directory: frontend
+        run: |
+          npm ci
+      - name: E2E packages and Firefox
+        working-directory: tools/pages/e2e
+        run: |
+          npm ci
+          npx playwright install firefox
+      - name: Unit tests
+        run: |
+          node --test "tools/pages/unit/*.test.mjs"
+      - name: Fetch the engine
+        run: |
+          python tools/pages/fetch_engine.py --cache "${{ runner.temp }}/engine-cache"
+      - name: Core and assets bundles
+        run: |
+          python tools/pages/build_core_bundle.py --cache "${{ runner.temp }}/engine-cache" --out "${{ runner.temp }}/core"
+      - name: Pages build
+        # Git Bash turns a value that starts with / into a Windows path for node;
+        # MSYS2_ENV_CONV_EXCL keeps FMEA_PAGES_BASE as written.
+        working-directory: frontend
+        env:
+          FMEA_PAGES_BASE: ${{ github.ref_name == 'main' && '/FMEA-Genco/' || '/FMEA-Genco/try/' }}
+          FMEA_ENGINE_PATHS: ${{ runner.temp }}/core/engine-paths.json
+          MSYS2_ENV_CONV_EXCL: FMEA_PAGES_BASE
+        run: |
+          npx vite build --config vite.pages.config.js --mode pages
+      - name: Assemble the site
+        run: |
+          python tools/pages/assemble_site.py --target ${{ github.ref_name == 'main' && 'root' || 'try' }} --gate-test --cache "${{ runner.temp }}/engine-cache" --core "${{ runner.temp }}/core" --meta "${{ runner.temp }}"
+      - name: Default build has no browser edition
+        run: |
+          python tools/pages/check_default_build.py
+      - name: Parity
+        run: |
+          python tools/pages/parity/native_outputs.py --out "${{ runner.temp }}/parity"
+          node tools/pages/parity/run_parity.mjs --site frontend/dist-pages --engine-paths "${{ runner.temp }}/core/engine-paths.json" --out "${{ runner.temp }}/parity"
+          python tools/pages/parity/compare.py all --out "${{ runner.temp }}/parity" --heap-gate
+      - name: End-to-end
+        working-directory: tools/pages/e2e
+        env:
+          FMEA_PAGES_BASE: ${{ github.ref_name == 'main' && '/FMEA-Genco/' || '/FMEA-Genco/try/' }}
+          FMEA_TEST_PASSWORD_FILE: ${{ runner.temp }}/gate-test-password.txt
+          FMEA_E2E_OUTPUT: ${{ runner.temp }}/e2e-results
+          FMEA_E2E_LOG_DIR: ${{ runner.temp }}/e2e-logs
+          FMEA_PYTHON: ${{ github.workspace }}/.venv-server/Scripts/python.exe
+          MSYS2_ENV_CONV_EXCL: FMEA_PAGES_BASE
+        run: |
+          npx playwright test
+      - name: Data guard over the site
+        run: |
+          python tools/pages/check_data_guard.py site frontend/dist-pages --files "${{ runner.temp }}/site-files.sha256"
+      - name: Upload the tested site
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site
+          path: frontend/dist-pages/
+          retention-days: 1
+          include-hidden-files: true
+          if-no-files-found: error
+
+  publish:
+    runs-on: ubuntu-latest
+    needs: verify
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.6'
+      - name: Download the tested site
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site
+          path: ${{ runner.temp }}/site
+      - name: Check the site password hash
+        env:
+          FMEA_PAGES_PASSWORD_HASH: ${{ vars.FMEA_PAGES_PASSWORD_HASH }}
+        run: |
+          python tools/pages/check_password_hash.py --gate-out "${{ runner.temp }}/site/gate.json"
+      - name: Check out gh-pages
+        # The only checkout that keeps the write token.
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: gh-pages
+          path: pages
+      - name: Write the site into gh-pages
+        run: |
+          python tools/pages/publish_gh_pages.py --site "${{ runner.temp }}/site" --pages pages --target ${{ github.ref_name == 'main' && 'root' || 'try' }} --keep-days 7
+      - name: Data guard over gh-pages
+        run: |
+          git -C pages add -A
+          python tools/pages/check_data_guard.py gh-pages pages --index --target ${{ github.ref_name == 'main' && 'root' || 'try' }} --site "${{ runner.temp }}/site"
+      - name: Commit and push
+        id: push
+        working-directory: pages
+        run: |
+          if git diff --cached --quiet; then
+            echo "nothing to publish"; echo "pushed=false" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -q -m "Publish ${{ github.ref_name == 'main' && 'root' || 'try' }} from ${GITHUB_SHA::7}"
+          git push origin gh-pages
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
+      - name: Post-publish check
+        # Informational only: it never undoes the push. The query string only bypasses the CDN
+        # cache (max-age=600).
+        if: steps.push.outputs.pushed == 'true'
+        continue-on-error: true
+        env:
+          BASE: ${{ github.ref_name == 'main' && '/FMEA-Genco/' || '/FMEA-Genco/try/' }}
+        run: |
+          url="https://easa-26.github.io${BASE}"; site="${{ runner.temp }}/site"; live="${{ runner.temp }}/live-index.html"
+          updated=no; checked=0; missing=0
+          for i in $(seq 1 20); do
+            if curl -fsS "${url}?check=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${i}" -o "$live" && cmp -s "$live" "$site/index.html"; then updated=yes; break; fi
+            sleep 30
+          done
+          while IFS= read -r rel; do
+            checked=$((checked + 1))
+            curl -fsI "${url}${rel}" > /dev/null || { missing=$((missing + 1)); echo "::warning::Missing on the live site: ${rel}"; }
+          done < <(cd "$site" && find engine -type f | sort)
+          [ "$updated" = yes ] || echo "::warning::The live site did not serve the new index.html within 10 minutes."
+          { echo "### Post-publish check"; echo "- Live index.html updated: ${updated}"; echo "- Engine files checked: ${checked}, missing: ${missing}"; } >> "$GITHUB_STEP_SUMMARY"

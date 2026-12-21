@@ -1,8 +1,7 @@
 # FMEA Report Generator
 
 **Open the app: [easa-26.github.io/FMEA-Genco](https://easa-26.github.io/FMEA-Genco/)**
-(sign in with the account your administrator gave you; if nobody has used it
-for a while, the first visit can take up to a minute while it wakes up).
+(sign in with the account your administrator gave you).
 
 A web app that turns an engineer's FMEA workbook (Excel) into the
 **Failure Mode Effect Analysis (FMEA) Report** PDF. You upload the workbook,
@@ -42,9 +41,10 @@ real station, person or plant record.
 12. [Emailing the PDF](#emailing-the-pdf)
 13. [Changing the workbook layout](#changing-the-workbook-layout)
 14. [Deploying to Databricks Apps](#deploying-to-databricks-apps)
-15. [Deploying to Render (public link)](#deploying-to-render-public-link)
-16. [Security notes](#security-notes)
-17. [Known limitations](#known-limitations)
+15. [Public site (browser edition)](#public-site-browser-edition)
+16. [Deploying to Render (public link)](#deploying-to-render-public-link)
+17. [Security notes](#security-notes)
+18. [Known limitations](#known-limitations)
 
 ---
 
@@ -184,6 +184,11 @@ app. Your workbook and report are cleared when you sign out or close this
 page." The sign-in page puts it shortly: "Nothing is saved — cleared when you
 leave."
 
+This section describes the app run by a server (on your own computer or on
+Databricks). On the public site the workbook is read inside your browser tab
+instead, and each tab keeps its own workbook: see
+[Public site (browser edition)](#public-site-browser-edition).
+
 - The workbook you upload is read in memory only and **never saved**, on the
   server or anywhere else.
 - The report, the preview and the PDF exist only for the **current page visit**
@@ -281,7 +286,7 @@ not a pair for each UOIR.
 app.py                      Starts the web server (reads HOST / PORT / DATABRICKS_APP_PORT)
 start-app.bat               Windows: double-click to (re)start the app and open it in the browser
 app.yaml                    Databricks Apps configuration (not used locally)
-render.yaml                 Render configuration for the public link (not used locally)
+render.yaml                 Render configuration for the spare server copy (not used locally)
 requirements.txt            Runtime Python packages (pinned)
 requirements-dev.txt        Test-only packages (pytest, httpx, PyMuPDF)
 .env.example                Local settings template; copy to .env
@@ -1351,6 +1356,53 @@ Check what gets uploaded:
 
 ---
 
+## Public site (browser edition)
+
+The public link runs the whole app inside your browser. GitHub only hands out the program
+files: about 12 MB on your first visit, which your browser then keeps. Your workbook is read,
+checked and turned into a PDF on your own computer, inside the browser tab. It is never
+uploaded, not to GitHub and not to any server, and nothing from it is stored. The workbook,
+report and PDF disappear when you press Remove or Finish, sign out, refresh, or close the tab.
+
+The only thing the site keeps in your browser is a small sign-in marker for your open tabs (the
+time of your last action, no workbook data). It is gone when you close the tab or sign out.
+After 60 minutes without any action, the workbook is released from the browser's memory; what
+is on screen stays until your next action, which asks you to sign in again.
+
+**The sign-in page is a gate, not a lock.** Sign in with the username `admin` and the site's
+password. The password check runs in the page, and the password's hash is part of the public
+files, so anyone who knows how can get past it or try passwords against the hash on their own
+computer. That is acceptable only because there is nothing behind it: nobody's workbook is
+stored anywhere, so getting past the sign-in only lets someone run the tool on their own file in
+their own browser. Use a long random password made only for this site (for example five or more
+random words), never one you use anywhere else. Every hash that was ever published stays in the
+public history of the `gh-pages` branch, so never go back to an old password.
+
+**Change the password:**
+1. Run `python tools/hash_password.py`, type the new password twice, and copy the part after
+   `ADMIN_PASSWORD_HASH=`, starting with `scrypt$`.
+2. On GitHub, open the repository's **Settings → Secrets and variables → Actions → Variables**,
+   edit `FMEA_PAGES_PASSWORD_HASH`, paste the new value and click **Update variable**.
+3. Open **Actions → Publish browser edition**, open the latest run on `main` and click
+   **Re-run all jobs**. If GitHub no longer offers **Re-run all jobs** (a run can be re-run only
+   within 30 days), push any small commit to `main` instead; that run publishes the new hash.
+
+The new password works about 10 minutes after the run finishes.
+
+**Differences from the app on your own computer:**
+- "Send via Outlook" is not offered; use **Download PDF & open email**.
+- Each browser tab has its own workbook.
+- If you close every tab of the site, the next visit asks for the password again.
+- "Uploading workbook…" means the file is being read inside your browser.
+- If start-up is very slow in Edge, check Edge's enhanced security mode: it can make the engine
+  much slower.
+
+**Publishing:** every push to `main` publishes the site, but only after the tests, the parity
+check and the data-safety check pass. If any fails, nothing is published and the site stays on
+the last good version.
+
+---
+
 ## Deploying to Render (public link)
 
 [Render](https://render.com) runs the app from this GitHub repository and gives
@@ -1372,13 +1424,11 @@ for your data.
 3. **Check it.** When the deploy shows *Live*, open the link, sign in as `admin`
    with your new password, and run a SYNTHETIC workbook through to Export.
    `/api/health` returns `{"status":"ok"}`.
-4. **Share it.** The public link is
-   `https://easa-26.github.io/FMEA-Genco/`: a small page on the `gh-pages`
-   branch, published by GitHub Pages (Settings → Pages → Deploy from a branch →
-   `gh-pages` / root), that forwards visitors to the Render app
-   (`https://fmea-genco.onrender.com`). Put it in the repository's
-   **About → Website** box. If the Render link ever changes, update the link in
-   `index.html` and `404.html` on the `gh-pages` branch.
+4. **The public link.** `https://easa-26.github.io/FMEA-Genco/` now runs the
+   browser edition (see [Public site (browser edition)](#public-site-browser-edition)).
+   Only the "Publish browser edition" workflow writes the `gh-pages` branch behind
+   it. The Render app stays reachable at its own address,
+   `https://fmea-genco.onrender.com`, as a spare until it is switched off.
 
 Free plan limits: the app sleeps after 15 minutes without visitors, and the
 next visit waits about a minute while it wakes; it has a small server (512 MB,
@@ -1399,6 +1449,14 @@ To change the password later, run step 1 again and replace
   password is for first use on your own computer only; replace it (see
   [Change the password](#change-the-password)). The server logs a warning while
   it is in use.
+- **Public site (browser edition).** There the sign-in page is a gate, not a
+  lock: the password check runs in the page and the password's hash is public,
+  so use a password made only for that site. Nothing is behind the gate,
+  because the workbook is read inside the browser tab and never sent anywhere.
+  Sign-in limits apply per tab (5 failed sign-ins in 5 minutes for a
+  username), and a sign-in lasts while a tab of the site stays open, with the
+  same 60-minute idle sign-out. See
+  [Public site (browser edition)](#public-site-browser-edition).
 - **Sign-in limits.** After 5 failed sign-ins in 5 minutes for a username from
   one client, or 50 failed sign-ins from one client across all usernames,
   sign-in is refused for a while ("Too many sign-in attempts...", with a
@@ -1502,7 +1560,8 @@ To change the password later, run step 1 again and replace
   PDF.
 - On narrow (tablet) screens, the side menu does not trap keyboard focus while
   it is open.
-- **Use one tab at a time.** All tabs of one browser share one sign-in and one
+- **Use one tab at a time** (app run by a server; on the public site each tab
+  keeps its own workbook). All tabs of one browser share one sign-in and one
   workbook. Opening the app in a second tab closes the first tab's workbook. If
   you then upload a workbook in the second tab and go back to the first tab
   without refreshing it, the first tab's Preview and Export would show the

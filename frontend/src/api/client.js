@@ -65,10 +65,46 @@ function plainMessage(detail, status) {
   return status >= 500 ? MESSAGES[500] : MESSAGES[400];
 }
 
+let browserEngine = null;
+let browserEditionLoad = null;
+
+/** Browser edition (Pages build only): load the in-page engine once; null in every other build. */
+function loadBrowserEdition() {
+  if (import.meta.env.MODE === 'pages') {
+    browserEditionLoad ??= Promise.all([
+      import('../engine/buildInputs.js'),
+      import('../engine/browserServer.js'),
+    ]).then(([inputs, server]) => {
+      browserEngine = server.createBrowserServer({
+        workerUrl: inputs.workerUrl,
+        engine: inputs.engine,
+        markerKey: inputs.markerKey,
+        WorkerImpl: Worker,
+        maxUploadMb: MAX_UPLOAD_MB,
+        storage: sessionStorage,
+        Channel: BroadcastChannel,
+        now: Date.now,
+        fetchGate: ({ signal }) => fetch(new URL('gate.json', new URL(import.meta.env.BASE_URL, location.href)), { signal }),
+      });
+      setInterval(() => browserEngine.checkIdle(), 60000);
+      document.addEventListener('visibilitychange', () => browserEngine.checkIdle());
+      return browserEngine;
+    }).catch((error) => {
+      browserEditionLoad = null;
+      throw error;
+    });
+    return browserEditionLoad;
+  }
+  return null;
+}
+
 async function transport(path, init) {
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK === '1') {
     const mock = await import('../mocks/mockServer.js');
     return mock.mockFetch(path, init);
+  }
+  if (import.meta.env.MODE === 'pages') {
+    return (await loadBrowserEdition()).engineFetch(path, init);
   }
   return fetch(path, { credentials: 'same-origin', ...init });
 }
@@ -163,6 +199,10 @@ export async function discardWorkbook() {
 export function discardWorkbookOnExit() {
   // The mock's report lives in this page's memory and goes away with it.
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK === '1') return;
+  if (import.meta.env.MODE === 'pages') {
+    browserEngine?.discardNow();
+    return;
+  }
   try {
     fetch('/api/workbook', {
       method: 'DELETE',
@@ -195,6 +235,22 @@ export async function uploadWorkbook(file, { onProgress, signal } = {}) {
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK === '1') {
     const mock = await import('../mocks/mockServer.js');
     return mock.mockUpload(file, { onProgress, signal });
+  }
+  if (import.meta.env.MODE === 'pages') {
+    let response;
+    try {
+      response = await (await loadBrowserEdition()).engineUpload(file, { onProgress, signal });
+    } catch (error) {
+      if (error && error.name === 'AbortError') throw new DOMException('Upload cancelled', 'AbortError');
+      throw new ApiError(MESSAGES.network, { network: true });
+    }
+    const data = await readJson(response);
+    if (response.status >= 200 && response.status < 300) {
+      if (data && typeof data === 'object') return data;
+      throw new ApiError(MESSAGES.badResponse, { status: response.status });
+    }
+    if (response.status === 401) notifyUnauthorized();
+    throw new ApiError(plainMessage(data && data.detail, response.status), { status: response.status, data });
   }
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
@@ -264,6 +320,10 @@ export async function previewSource() {
   if (import.meta.env.DEV && import.meta.env.VITE_MOCK === '1') {
     const mock = await import('../mocks/mockServer.js');
     return mock.mockPdfUrl();
+  }
+  if (import.meta.env.MODE === 'pages') {
+    await request(pdfPath(false));
+    return browserEngine.pdfUrl();
   }
   return pdfPath(false);
 }

@@ -12,12 +12,21 @@ request body is streamed through python-multipart's low-level parser instead:
 """
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 
 from python_multipart.exceptions import FormParserError
 from python_multipart.multipart import MultipartParser, parse_options_header
 from starlette.requests import ClientDisconnect
+
+from backend.api.upload_rules import (
+    MSG_INCOMPLETE,
+    MSG_NO_FILE,
+    clean_filename,
+    has_accepted_extension,
+    too_large_message,
+    wrong_type_message,
+)
 
 # Allowance for multipart boundaries, part headers and small extra form fields.
 BODY_OVERHEAD_BYTES = 1024 * 1024
@@ -36,33 +45,6 @@ class UploadRejected(Exception):
 class ReceivedFile:
     filename: str
     data: bytes
-
-
-def wrong_type_message(extensions: Iterable[str]) -> str:
-    listed = " or ".join(extensions)
-    return f"Please upload an Excel workbook ({listed})."
-
-
-def too_large_message(max_bytes: int) -> str:
-    megabytes = max_bytes / (1024 * 1024)
-    size = f"{megabytes:g} MB" if megabytes >= 1 else f"{max_bytes // 1024} KB"
-    return f"The file is larger than {size}. Please upload a smaller workbook."
-
-
-MSG_NO_FILE = "No file was received. Please choose an Excel workbook and try again."
-MSG_INCOMPLETE = "The upload did not finish. Please try again."
-
-
-def clean_filename(raw: str) -> str:
-    """Just the file name: no folders, control characters or surrounding spaces."""
-    name = raw.replace("\\", "/").rsplit("/", 1)[-1]
-    name = "".join(ch for ch in name if ord(ch) >= 32 and ord(ch) != 127)
-    return name.strip()[:255]
-
-
-def has_accepted_extension(filename: str, extensions: Iterable[str]) -> bool:
-    lowered = filename.lower()
-    return any(lowered.endswith(ext.lower()) and len(lowered) > len(ext) for ext in extensions)
 
 
 def _decode(raw: bytes) -> str:

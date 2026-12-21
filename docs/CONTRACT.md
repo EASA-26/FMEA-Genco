@@ -47,7 +47,7 @@ Constraints for all code:
 README.md                  setup, rules and deployment guide for engineers/operators       [DOCS]
 app.py                     entrypoint: uvicorn.run(**server_options(settings))             [API]
 app.yaml                   Databricks Apps config (inert locally)                        [API]
-render.yaml                Render Blueprint for the public link (inert locally)          [API]
+render.yaml                Render Blueprint for the spare server copy (inert locally)    [API]
 requirements.txt / -dev    pinned deps                                                    [owner]
 .env.example                                                                              [API]
 backend/
@@ -68,6 +68,10 @@ backend/
   sessions/store.py        in-memory session store                                         [API]
   api/services.py          ReportServices (lazy builder / renderer)                        [API]
   api/upload.py            streaming in-memory multipart reader                            [API]
+  api/upload_rules.py      upload messages and name checks, moved out of upload.py         [API]
+  api/report_rules.py      report-route messages, request models, pdf_for_session          [API]
+  browser/dispatch.py      BrowserEngine: the report routes as Python calls (public site   [API]
+                           only; the server never imports it)
   api/routes_auth.py, api/routes_report.py   FastAPI routers (email endpoint in routes_report) [API]
   mail/outlook.py          "Email the PDF": availability, recipients, email text,          [API]
                            PowerShell/Outlook launcher (OutlookMailer)
@@ -75,12 +79,21 @@ backend/
   tests/                   conftest.py, test_excel_*.py, test_summary_*.py,
                            test_local_workbook_smoke.py (opt-in) [PARSER];
                            test_pdf_*.py [PDF] (test_pdf_fixtures.py = helpers, no tests);
-                           test_api_*.py, test_mail_outlook.py [API]
+                           test_api_*.py, test_mail_outlook.py [API];
+                           test_browser_dispatch.py, test_browser_messages.py,
+                           test_pages_tools.py [API]
+.github/workflows/pages.yml        "Publish browser edition": tests, parity, data guard, publish [API]
+tools/pages/                       site tools: data guard, engine fetch, bundles, assemble,    [API]
+                                   publish, parity, e2e (browser edition, 4.3)
 tools/make_synthetic_workbook.py   SYNTHETIC edge / clean / sample-like workbook generator [PARSER]
 tools/hash_password.py             prints an ADMIN_PASSWORD_HASH                           [API]
 tools/check_outlook_script.py      Windows only: PowerShell's parser checks the Outlook script [API]
                                    (parsed, never run; not part of the test suite)
 frontend/                  React (Vite, JavaScript) app, builds to frontend/dist           [FRONTEND]
+  src/engine/              browser edition: browserServer.js, serverMessages.js, engineHost.js, [FRONTEND]
+                           engine.worker.js, gate.js, installCore.js, buildInputs.js (4.3)
+  vite.pages.config.js     Pages build, --mode pages -> frontend/dist-pages/ (6)         [FRONTEND]
+  src/styles/fonts.css     self-hosted sign-in fonts (with src/assets/fonts/, OFL)       [FRONTEND]
   src/lib/email.js         browser copy of the recipient check (same rules as the server)
   src/lib/pageHeading.js   pageHeading(nav, report): the top bar's title and subtitle for each page (6)
   src/lib/report.js        sectionLabel / issuesForSection / findSection / issueTarget: sections are keyed
@@ -105,7 +118,8 @@ existing file. The file is read in place (never copied or saved) and only value-
 asserted: it parses, has a station and at least one UOIR, `pdf_filename` is
 `FMEA_Report_*.pdf`, `can_export` matches the error list, and `render_pdf` returns bytes starting
 with `%PDF`. Never write a value from a real workbook into a test, fixture or document.
-`.gitignore` excludes `*.xlsx`, `*.xlsm`, `*.xlsb`, `*.xls`, `*.csv` and `FMEA_Report_*.pdf`.
+Reports, office files, archives, mail files and browser-edition outputs are never committed; see
+`.gitignore`.
 
 ## 2. Module interfaces
 
@@ -142,6 +156,36 @@ class ReportServices:
     def render_pdf(self, report: Report) -> bytes
     def open_error_message(self, exc: BaseException) -> str | None   # message if exc is a WorkbookOpenError
     # builder and renderer are imported lazily (importing backend.main loads neither)
+
+# backend/api/upload_rules.py (move only; re-exported under the same names by backend/api/upload.py)
+def wrong_type_message(extensions) -> str;  def too_large_message(max_bytes: int) -> str
+MSG_NO_FILE;  MSG_INCOMPLETE
+def clean_filename(raw: str) -> str;  def has_accepted_extension(filename: str, extensions) -> bool
+
+# backend/api/report_rules.py (move only; re-exported under the same names by backend/main.py and
+# backend/api/routes_report.py)
+MSG_SERVER_ERROR;  MSG_BAD_REQUEST_FORMAT;  MSG_UPLOAD_SUPERSEDED;  MSG_EXPORT_BLOCKED
+MSG_PDF_FAILED;  MSG_EMAIL_UNAVAILABLE
+class AcceptanceRequest(BaseModel): report_id: str; ids: list[str]; accepted: bool
+class EmailRequest(BaseModel): to: str = ""
+def pdf_for_session(store, session, services) -> tuple[Report | None, bytes | None]
+
+# backend/browser/dispatch.py — public site only (4.3); FastAPI-free; never imported by the server
+class BrowserEngine:
+    def __init__(self, *, max_upload_mb: int = 20, services: ReportServices | None = None)
+        # one SessionStore(idle_minutes=60, max_sessions=1) and one session for the user "admin"
+    def warm_up(self) -> None                                  # imports the builder and renderer; may raise
+    def load_workbook(self, filename: str, data: bytes) -> dict    # POST /api/workbook
+    def get_report(self) -> dict                                   # GET  /api/report
+    def discard(self) -> dict                                      # DELETE /api/workbook (204)
+    def set_acceptance(self, body: str) -> dict                    # POST /api/report/issues/acceptance (body: JSON text)
+    def get_pdf(self, have_version: int | None) -> dict            # GET /api/report/pdf: export gate first, then the cache
+    def email(self, body: str) -> dict                             # POST /api/report/email: 422 for a bad body, else 501
+    # Every method returns a reply dict and never raises (except warm_up). Keys: status (int);
+    # detail (error text); json (the report as JSON text); error_count (409 from get_pdf);
+    # pdf (bytes; left out when have_version equals pdf_version); pdf_version (int);
+    # restart (True only after MemoryError or RecursionError: the engine must be restarted).
+    # Statuses, details and report JSON equal the server's, checked by test_browser_dispatch.py.
 
 # backend/mail/outlook.py — "Email the PDF" (section 4.2)
 def outlook_email_available(settings: Settings, platform: str = sys.platform) -> bool
@@ -727,7 +771,8 @@ The app keeps nothing between visits. There is no database and no file store.
   are cleared when you sign out or close this page." Sign-in page footer: "Nothing is saved —
   cleared when you leave."
 - The session cookie belongs to the browser, not the tab: opening the app in another tab runs the
-  mount discard and so closes the workbook of the first tab.
+  mount discard and so closes the workbook of the first tab. On the public site (4.3) tabs are
+  independent: each tab has its own engine and workbook, and opening another tab never closes one.
 - A **404** from preview (prepare-PDF), download or email means the server no longer holds the
   report: the app goes back to Upload with no report and an info notice ("Workbook closed"):
   "This workbook is no longer open. It is closed when you sign out, refresh or leave the page, or
@@ -876,6 +921,53 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
   or Outlook. `python tools/check_outlook_script.py` (Windows, outside the test suite) only parses
   the script with PowerShell's parser and checks that a broken copy is rejected.
 
+### 4.3 Browser edition (public site)
+
+- Where it runs (design spec 3, 4.1, 4.2): the public site runs the same core in the visitor's
+  browser. Pyodide 314.0.8 runs in a module worker started from a `blob:` bootstrap. The parser,
+  builder, PDF, session store (`sessions/store.py`) and report services (`api/services.py`) run
+  unchanged. The new `BrowserEngine` (section 2, `backend/browser/dispatch.py`, public site only)
+  calls them in place of the FastAPI routes; it imports `api/upload_rules`, `api/report_rules`,
+  `api/services`, `sessions/store`, `report/models` and `config/mapping`, so a change to any of
+  them reaches the public site too. The server never imports `backend/browser/dispatch.py`.
+- The transport (spec 4.3): `frontend/src/api/client.js` has four branches behind
+  `import.meta.env.MODE === 'pages'`. `frontend/src/engine/browserServer.js` answers every `/api`
+  call as a `Response` with the server's statuses and messages, copied in `serverMessages.js` and
+  checked by `test_browser_messages.py`. A path or method the server does not have answers 404
+  "Not found.".
+- Sign-in (spec 4.4, 9.1): `gate.json` is `{"v": 1, "hash": <scrypt hash>}`; the username is
+  `admin`; the lockout is per tab, 5 failures in 5 minutes per normalised username. It is a gate,
+  not a lock: the check runs in the page and the hash is public. Nothing is behind it, because the
+  workbook never leaves the tab.
+- The marker and tabs (spec 4.4, 9.2): `sessionStorage` key `fmea-genco.signin` (root) or
+  `fmea-genco-try.signin` (test copy), value `{"v": 1, "at": <epoch ms>}`, and a `BroadcastChannel`
+  of the same name. The idle limit is 60 minutes, checked every 60 s and on `visibilitychange`.
+  Nothing else is stored.
+- The engine's lifecycle (spec 4.2, 4.4, 8): sign-out replaces this tab's worker and ends the
+  worker of every other open tab that holds a sign-in marker. An upload over a running call
+  replaces the worker. Remove, Finish, Upload another, a new sign-in and Cancel after the bytes
+  were handed over replace it if it received workbook bytes, and so does an expired marker found
+  at a call or at `getMe`. The idle check (every 60 s and on `visibilitychange`) ends a worker
+  that received bytes. An ended worker starts again on demand: the next action asks to sign in
+  again, and the sign-in page's `getMe` starts a new one. A crash restarts it, and a pending call
+  answers 500 (`MSG_PDF_FAILED` for the PDF, `MSG_SERVER_ERROR` otherwise). A start that fails
+  or takes longer than 180 s answers 503 to the calls waiting for it: at the opening the page
+  shows "The workspace could not be prepared" with Try again, during an upload "Upload failed"
+  with the 503 text.
+- The PDF and email (spec 4.3, 6 rows 20-25): one Blob and one object URL per (epoch, pdfVersion),
+  revoked at every reset; the download URL is revoked after 30 s. Email answers 501, and
+  `GET /api/auth/me` (and the sign-in answer) report `features.outlook_email: false`.
+  `/api/health` answers 404 "Not found.".
+- The differences from the server: design spec section 6.
+- The shared origin (spec 9.4): publish only trusted apps under the account, and never create a
+  user-site repository named `easa-26.github.io` (its root could register a service worker that
+  controls `/FMEA-Genco/`).
+- Publishing (spec 7.1, 7.2, 7.4, 11.4): `.github/workflows/pages.yml` ("Publish browser
+  edition") publishes to `gh-pages` only after the tests, the parity check and the data guard
+  pass. Old program files are kept for 7 days. After the switch-over, re-run only runs on `main`:
+  re-running an older run of `feature/browser-edition` would publish its old build at `/try/`
+  again.
+
 ## 5. PDF (PDF owner)
 
 - ReportLab platypus, `BaseDocTemplate`, fonts registered from `backend/assets/fonts` as
@@ -977,6 +1069,12 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
   pie (loaded lazily), `lucide-react` icons. No UI framework. Dev server proxies `/api` to
   `http://127.0.0.1:8000`; `npm run build` -> `frontend/dist` (base "/", no source maps). All fetches
   use `credentials: "same-origin"`. Requires Node 20.19+ / 22.12+ to build.
+- The Pages build (4.3) uses `vite.pages.config.js` with `--mode pages` and writes
+  `frontend/dist-pages/` (ignored by git). The base `/FMEA-Genco/` or `/FMEA-Genco/try/` comes from
+  `FMEA_PAGES_BASE`. It uses an ES worker and `assetsInlineLimit: 0`, and adds the exact CSP meta
+  of the design spec, referrer `same-origin` and robots `noindex`. Browser-edition code exists only
+  behind `import.meta.env.MODE === 'pages'`. `tools/pages/check_default_build.py` keeps it out of
+  `frontend/dist`, and `vite.config.js` is unchanged.
 - A mock mode (`VITE_MOCK=1`, via `npm run dev:mock` which loads `frontend/.env.mock`) serves a
   SYNTHETIC report JSON from `src/mocks/` so screens can be built and checked without the backend.
   Mock code is only reachable behind `import.meta.env.DEV && VITE_MOCK === '1'`, so a production build
@@ -1028,8 +1126,9 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
   itself in the top-right corner); all decorative; all of it stops under prefers-reduced-motion (the
   drawing and the report page then show complete). The Front Page cover preview and the strategy
   colours keep the PDF's own palette. Font: system UI sans; the sign-in page alone uses Barlow
-  Condensed (app name, "Sign in") and JetBrains Mono (everything else), loaded from Google Fonts in
-  index.html with system fallbacks. The page scrolls in the window. Must work down to 1280px wide and
+  Condensed (app name, "Sign in") and JetBrains Mono (everything else), self-hosted
+  (`src/styles/fonts.css`, `src/assets/fonts/`, imported by `main.jsx` before `login-blueprint.css`)
+  in every build, with system fallbacks. The page scrolls in the window. Must work down to 1280px wide and
   degrade sensibly on tablet (≤ 1100px: the sidebar becomes a drawer; hidden when closed, focus moves
   to Close, Escape/Close/backdrop return focus to the menu button).
 - Accessibility as built: keyboard focus ring electric-500 `#1A75FF` on light surfaces and electric-400
@@ -1350,9 +1449,25 @@ Launch (`OutlookMailer.open_draft`, run in the threadpool):
 | Frontend | Trap focus in the open tablet drawer; more room in the top bar at 1280px; sidebar UOIR links from Recommendation stay in Recommendation | not done |
 | Parser | Two-row analysis headers (group header above sub-headers) | not supported; sub-header row read as data (blank-value errors) |
 | Email | Keep checking "Send via Outlook" against real classic Outlook installs (introduction above the default signature, Outlook's "another program is accessing" security prompt) | 2026-11-05: on a PC with classic Outlook, test drafts opened with the PDF attached; the script now also checks the attachment twice and discards a half-made email (4.2). With the new Outlook (2026-11-04) the draft is refused by Windows (DCOM 10010) and the app offers the mail-app fallback, which cannot attach the PDF |
-| API / frontend | Tie the report to the page that uploaded it (e.g. a report id checked by preview, download and email), so a stale tab can never get another tab's PDF | one report per browser session: opening a second tab closes the first tab's workbook, but if the second tab then uploads, a not-refreshed first tab's Preview/Export/Email serve the second tab's workbook |
+| API / frontend | Tie the report to the page that uploaded it (e.g. a report id checked by preview, download and email), so a stale tab can never get another tab's PDF | one report per browser session: opening a second tab closes the first tab's workbook, but if the second tab then uploads, a not-refreshed first tab's Preview/Export/Email serve the second tab's workbook. On the public site (4.3) each tab has its own engine and report, so this cannot happen there. |
 
 ## Change log
+
+- **2026-12-20 — Browser edition on the public link.** (User request; the design is
+  `docs/superpowers/specs/2026-12-15-browser-edition-design.md`.) The public site runs the whole
+  app inside the visitor's browser (Pyodide in a Web Worker), with the same features, screens and
+  server answers, and nothing stored.
+  - 1: new files and folders (`api/upload_rules.py`, `api/report_rules.py`, `browser/dispatch.py`,
+    `tools/pages/`, `.github/workflows/pages.yml`, `src/engine/`, `vite.pages.config.js`,
+    `src/styles/fonts.css`); the `.gitignore` sentence now names browser-edition outputs; the
+    `render.yaml` line now names the spare server copy.
+  - 2: the moved names of `upload_rules` and `report_rules` (move only; re-exported under the same
+    names) and `class BrowserEngine`.
+  - 4.1: on the public site tabs are independent.
+  - 4.3 (new): the browser edition (transport, sign-in gate, marker, lifecycle, PDF and email,
+    shared origin, publishing).
+  - 6: the Pages build; the sign-in fonts are self-hosted in every build.
+  - 7: the stale-tab row notes that the public site cannot have this problem.
 
 - **2026-11-07 — Accepting issues.** (User request; the design is
   `docs/superpowers/specs/2026-11-07-accept-issues-design.md`.) Engineers can accept value errors

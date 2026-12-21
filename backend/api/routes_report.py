@@ -12,9 +12,17 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
+from backend.api.report_rules import (
+    MSG_EMAIL_UNAVAILABLE,
+    MSG_EXPORT_BLOCKED,
+    MSG_PDF_FAILED,
+    MSG_UPLOAD_SUPERSEDED,
+    AcceptanceRequest,
+    EmailRequest,
+    pdf_for_session,
+)
 from backend.api.upload import UploadRejected, read_single_file
 from backend.auth.service import CurrentUser, app_settings, require_user, session_store
 from backend.config.mapping import ACCEPTED_EXTENSIONS
@@ -29,7 +37,7 @@ from backend.mail.outlook import (
     safe_attachment_name,
 )
 from backend.report.models import Report, open_error_count
-from backend.sessions.store import MSG_NO_REPORT, AcceptanceError, Session, SessionStore
+from backend.sessions.store import MSG_NO_REPORT, AcceptanceError
 
 logger = logging.getLogger("fmea.report")
 
@@ -37,16 +45,6 @@ router = APIRouter(prefix="/api", tags=["report"])
 
 # MSG_NO_REPORT ("No workbook uploaded yet.") comes from the session store, which
 # also refuses an acceptance change with it.
-MSG_UPLOAD_SUPERSEDED = (
-    "This upload was cancelled before it finished: the workbook was closed or another "
-    "upload started. Upload the workbook again to continue."
-)
-MSG_EXPORT_BLOCKED = "Fix the errors listed before previewing or exporting."
-MSG_PDF_FAILED = "The PDF could not be created. Please try again or contact support."
-MSG_EMAIL_UNAVAILABLE = (
-    "Outlook can only open the email here when the app runs on your own computer with the "
-    "classic Outlook app. Download the PDF and attach it to an email instead."
-)
 MSG_OUTLOOK_FAILED = (
     "Outlook could not open a new email. Make sure Outlook is installed and signed in, "
     "or download the PDF and attach it yourself."
@@ -161,13 +159,6 @@ async def get_report(request: Request, user: CurrentUser = Depends(require_user)
     return _report_response(report)
 
 
-class AcceptanceRequest(BaseModel):
-    # A JSON body only (like EmailRequest): a text/plain body is refused with 422.
-    report_id: str
-    ids: list[str]
-    accepted: bool                   # False undoes
-
-
 @router.post("/report/issues/acceptance")
 async def update_issue_acceptance(
     body: AcceptanceRequest,
@@ -188,21 +179,7 @@ async def update_issue_acceptance(
     return _report_response(report)
 
 
-def _pdf_for_session(store: SessionStore, session: Session, services) -> tuple[Report | None, bytes | None]:
-    """Return (report, pdf). pdf is None when there is no report or it has errors.
-
-    Runs in the threadpool. The per-session lock means concurrent requests
-    (preview and download together) render once and share the cached bytes.
-    """
-    with session.pdf_lock:
-        report, version, cached = store.snapshot(session)
-        if report is None or not report.can_export:
-            return report, None
-        if cached is not None:
-            return report, cached
-        pdf = services.render_pdf(report)
-        store.cache_pdf(session, version, pdf)
-        return report, pdf
+_pdf_for_session = pdf_for_session
 
 
 @router.get("/report/pdf")
@@ -241,11 +218,6 @@ async def get_report_pdf(
 # --------------------------------------------------------------------------- #
 # Email the PDF (classic Outlook on this PC)
 # --------------------------------------------------------------------------- #
-class EmailRequest(BaseModel):
-    # Typed recipient list (may be empty); checked by parse_recipients.
-    to: str = ""
-
-
 @router.post("/report/email")
 async def email_report_pdf(
     body: EmailRequest,

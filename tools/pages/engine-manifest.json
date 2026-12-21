@@ -1,0 +1,114 @@
+{
+  "files": [
+    {
+      "name": "annotated_types-0.7.0-py3-none-any.whl",
+      "package": "annotated-types",
+      "sha256": "6541523b4b16c1953d2fc9b82fb86c540eea9f78fca329ab371ed13a8b0faa51",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/annotated_types-0.7.0-py3-none-any.whl",
+      "version": "0.7.0"
+    },
+    {
+      "name": "charset_normalizer-3.4.7-py3-none-any.whl",
+      "package": "charset-normalizer",
+      "sha256": "9e437ef92fa51f06eedeb1ef092c0a887bd24fe0d40b1e900191117ce1653121",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/charset_normalizer-3.4.7-py3-none-any.whl",
+      "version": "3.4.7"
+    },
+    {
+      "name": "et_xmlfile-2.0.0-py3-none-any.whl",
+      "package": "et-xmlfile",
+      "sha256": "7a91720bc756843502c3b7504c77b8fe44217c85c537d85037f0f536151b2caa",
+      "source": "pypi",
+      "url": "https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl",
+      "version": "2.0.0"
+    },
+    {
+      "name": "openpyxl-3.1.5-py2.py3-none-any.whl",
+      "package": "openpyxl",
+      "sha256": "5282c12b107bffeef825f4617dc029afaf41d0ea60823bbb665ef3079dc79de2",
+      "source": "pypi",
+      "url": "https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl",
+      "version": "3.1.5"
+    },
+    {
+      "name": "pillow-12.2.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "package": "pillow",
+      "sha256": "e29838b7a756e4ee0f27a9cfa9a387ee0dfa2e9dd44be2dd595130b9f9d93ac3",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pillow-12.2.0-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "version": "12.2.0"
+    },
+    {
+      "name": "pydantic-2.12.5-py3-none-any.whl",
+      "package": "pydantic",
+      "sha256": "04854875001e07a8a74d87b7c80296cba168773d8c9804e232d695f82484d7d7",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pydantic-2.12.5-py3-none-any.whl",
+      "version": "2.12.5"
+    },
+    {
+      "name": "pydantic_core-2.41.5-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "package": "pydantic-core",
+      "sha256": "54703fa42a0d4d574283cfb8f08050ba7820c9a42b0a21bc1286407d9a9e54da",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pydantic_core-2.41.5-cp314-cp314-pyemscripten_2026_0_wasm32.whl",
+      "version": "2.41.5"
+    },
+    {
+      "member": "package/pyodide.asm.mjs",
+      "name": "pyodide.asm.mjs",
+      "sha256": "22514b8be6980e28a02c8b1d6387ce8dfe666fc4edf8d547cff5dce29ff4d972",
+      "source": "npm"
+    },
+    {
+      "member": "package/pyodide.asm.wasm",
+      "name": "pyodide.asm.wasm",
+      "sha256": "e14d49ceca9b4a0e274ea918f3a898de2d3880b6e5573a6cfe1a2267ecc70329",
+      "source": "npm"
+    },
+    {
+      "member": "package/pyodide.mjs",
+      "name": "pyodide.mjs",
+      "sha256": "1bb8cc14f9405aaa7cd4e00c12edd0a8539de9cc026618d6ee5a9663f367dc70",
+      "source": "npm"
+    },
+    {
+      "member": "package/python_stdlib.zip",
+      "name": "python_stdlib.zip",
+      "sha256": "2bd3394a145bfbbe5bbc9d9d6ab9136abbb986c6fef6c142b3a2962227aa5c28",
+      "source": "npm"
+    },
+    {
+      "name": "reportlab-4.5.1-py3-none-any.whl",
+      "package": "reportlab",
+      "sha256": "06fce8cb56c83307cfa4909cdf4e6a2ddbb44e5d6ef4d2edca896d7e9769f091",
+      "source": "pypi",
+      "url": "https://files.pythonhosted.org/packages/a7/45/ea7fad10122440de6e845568d106bffdc456ca0e8a1d8ae10b46016087e4/reportlab-4.5.1-py3-none-any.whl",
+      "version": "4.5.1"
+    },
+    {
+      "name": "typing_extensions-4.15.0-py3-none-any.whl",
+      "package": "typing-extensions",
+      "sha256": "4fec68770a05408e668a4fa53d6bf4f0f684b9dacf820c7c5d6e97d3ad225e29",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/typing_extensions-4.15.0-py3-none-any.whl",
+      "version": "4.15.0"
+    },
+    {
+      "name": "typing_inspection-0.4.2-py3-none-any.whl",
+      "package": "typing-inspection",
+      "sha256": "deb989630985f7a7296b90357a947a804a7612cecbb6439d6e71128e01f61051",
+      "source": "pyodide",
+      "url": "https://cdn.jsdelivr.net/pyodide/v314.0.8/full/typing_inspection-0.4.2-py3-none-any.whl",
+      "version": "0.4.2"
+    }
+  ],
+  "npm": {
+    "integrity": "sha512-74Wq1kXOC+CCEzAfxuRAO701nAcCMLjf8NrwvWpu8S41dVMXwXmLQ05dYB+F4e46AdnGo0oq7YHSVUpHsoarLQ==",
+    "tarball": "https://registry.npmjs.org/pyodide/-/pyodide-314.0.8.tgz"
+  },
+  "pyodide": "314.0.8",
+  "v": 1
+}
